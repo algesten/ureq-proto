@@ -81,6 +81,21 @@ impl Call<Prepare> {
         self.inner.state.allow_non_standard_methods = v;
     }
 
+    /// Send the request target in absolute-form.
+    ///
+    /// The request line then holds the full URI, as in `GET http://host:8080/path HTTP/1.1`,
+    /// which is what a client sends to an HTTP proxy that forwards the request
+    /// ([RFC 9112 §3.2.2](https://www.rfc-editor.org/rfc/rfc9112#section-3.2.2)).
+    /// The target is built from the scheme, host and port of the URI. Any userinfo is
+    /// left out, and so is a port that is the default for the scheme.
+    ///
+    /// Has no effect on `CONNECT` requests, which always use authority-form.
+    ///
+    /// Defaults to `false`: the request target is in origin-form, as in `GET /path HTTP/1.1`.
+    pub fn absolute_form(&mut self, v: bool) {
+        self.inner.state.absolute_form = v;
+    }
+
     /// Add more headers to the call.
     pub fn header<K, V>(&mut self, key: K, value: V) -> Result<(), Error>
     where

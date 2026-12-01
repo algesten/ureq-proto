@@ -1,7 +1,7 @@
 use crate::Error;
 use crate::client::Call;
 use crate::client::SendRequestResult;
-use http::Request;
+use http::{Method, Request};
 
 use super::TestSliceExt;
 use super::scenario::Scenario;
@@ -118,4 +118,68 @@ fn conflicting_body_headers_are_rejected() {
         call.write(&mut output).unwrap_err(),
         Error::ConflictingBodyHeaders
     );
+}
+
+fn write_absolute_form(request: Request<()>) -> String {
+    let mut call = Call::new(request).unwrap();
+    call.absolute_form(true);
+    let mut call = call.proceed();
+    let mut output = vec![0; 1024];
+    let n = call.write(&mut output).unwrap();
+    output[..n].as_str().to_string()
+}
+
+#[test]
+fn absolute_form_request_line() {
+    for (uri, line) in [
+        (
+            "http://q.test:8080/path?x=1",
+            "GET http://q.test:8080/path?x=1 HTTP/1.1\r\n",
+        ),
+        ("http://q.test", "GET http://q.test/ HTTP/1.1\r\n"),
+        ("http://q.test?x=1", "GET http://q.test/?x=1 HTTP/1.1\r\n"),
+        ("http://q.test:80/a", "GET http://q.test/a HTTP/1.1\r\n"),
+        ("https://q.test:443/a", "GET https://q.test/a HTTP/1.1\r\n"),
+        (
+            "http://[::1]:8080/a",
+            "GET http://[::1]:8080/a HTTP/1.1\r\n",
+        ),
+        ("http://[::1]/a", "GET http://[::1]/a HTTP/1.1\r\n"),
+    ] {
+        let written = write_absolute_form(Request::get(uri).body(()).unwrap());
+        assert!(written.starts_with(line), "{uri}: {written:?}");
+    }
+}
+
+#[test]
+fn absolute_form_keeps_host_header() {
+    let written = write_absolute_form(Request::get("http://q.test:8080/a").body(()).unwrap());
+
+    let cmp = "\
+        GET http://q.test:8080/a HTTP/1.1\r\n\
+        host: q.test:8080\r\n\
+        \r\n";
+    assert_eq!(written, cmp);
+}
+
+#[test]
+fn absolute_form_leaves_out_userinfo() {
+    let written = write_absolute_form(Request::get("http://user:pass@q.test/a").body(()).unwrap());
+
+    assert!(written.starts_with("GET http://q.test/a HTTP/1.1\r\n"));
+    assert!(!written.contains("user:pass"));
+    // The target credentials still go in Authorization.
+    assert!(written.contains("authorization: Basic dXNlcjpwYXNz\r\n"));
+}
+
+#[test]
+fn absolute_form_does_not_apply_to_connect() {
+    let request = Request::builder()
+        .method(Method::CONNECT)
+        .uri("q.test:443")
+        .body(())
+        .unwrap();
+    let written = write_absolute_form(request);
+
+    assert!(written.starts_with("CONNECT q.test:443 HTTP/1.1\r\n"));
 }

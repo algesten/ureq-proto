@@ -1,13 +1,13 @@
 use std::{fmt, mem};
 
-use http::uri::PathAndQuery;
+use http::uri::{PathAndQuery, Scheme};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Uri, Version, header};
 
 use crate::Error;
 use crate::body::{BodyWriter, parse_content_length_value};
 use crate::client::rawheaders::HeaderCasing;
 use crate::ext::HeaderIterExt;
-use crate::ext::MethodExt;
+use crate::ext::{MethodExt, SchemeExt};
 
 /// `Request` with amends.
 ///
@@ -97,6 +97,24 @@ impl AmendedRequest {
         };
 
         (r.method(), target, r.version())
+    }
+
+    /// The `scheme://host[:port]` to put before the path for an absolute-form
+    /// request target.
+    ///
+    /// `None` for `CONNECT`, or when the URI has no scheme or host.
+    pub fn absolute_form_origin(&self) -> Option<AbsoluteFormOrigin<'_>> {
+        if self.request.method() == Method::CONNECT {
+            return None;
+        }
+
+        let uri = self.uri();
+        let scheme = uri.scheme()?;
+        // Not authority(): the userinfo must not end up in the request line.
+        let host = uri.host()?;
+        let port = uri.port_u16().filter(|p| Some(*p) != scheme.default_port());
+
+        Some(AbsoluteFormOrigin { scheme, host, port })
     }
 
     pub fn set_header<K, V>(&mut self, name: K, value: V) -> Result<(), Error>
@@ -356,6 +374,24 @@ pub(crate) struct RequestInfo {
     pub req_host_header: bool,
     pub req_auth_header: bool,
     pub req_body_header: bool,
+}
+
+/// Scheme, host and port that start an absolute-form request target.
+pub(crate) struct AbsoluteFormOrigin<'a> {
+    scheme: &'a Scheme,
+    host: &'a str,
+    port: Option<u16>,
+}
+
+impl fmt::Display for AbsoluteFormOrigin<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // host() keeps the brackets of an IPv6 address.
+        write!(f, "{}://{}", self.scheme, self.host)?;
+        if let Some(port) = self.port {
+            write!(f, ":{}", port)?;
+        }
+        Ok(())
+    }
 }
 
 impl fmt::Debug for AmendedRequest {
