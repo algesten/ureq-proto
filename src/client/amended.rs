@@ -83,7 +83,7 @@ impl AmendedRequest {
         self.request.uri()
     }
 
-    pub fn prelude(&self) -> (&Method, &str, Version) {
+    pub fn prelude(&self, absolute_form: bool) -> (&Method, impl fmt::Display + '_, Version) {
         let r = &self.request;
 
         let target = if r.method() == Method::CONNECT {
@@ -96,18 +96,20 @@ impl AmendedRequest {
                 .unwrap_or("/")
         };
 
-        (r.method(), target, r.version())
+        let origin = if absolute_form && r.method() != Method::CONNECT {
+            self.absolute_form_origin()
+        } else {
+            None
+        };
+
+        (r.method(), RequestTarget { origin, target }, r.version())
     }
 
     /// The `scheme://host[:port]` to put before the path for an absolute-form
     /// request target.
     ///
-    /// `None` for `CONNECT`, or when the URI has no scheme or host.
-    pub fn absolute_form_origin(&self) -> Option<AbsoluteFormOrigin<'_>> {
-        if self.request.method() == Method::CONNECT {
-            return None;
-        }
-
+    /// Returns `None` when the URI has no scheme or host.
+    fn absolute_form_origin(&self) -> Option<AbsoluteFormOrigin<'_>> {
         let uri = self.uri();
         let scheme = uri.scheme()?;
         // Not authority(): the userinfo must not end up in the request line.
@@ -376,8 +378,25 @@ pub(crate) struct RequestInfo {
     pub req_body_header: bool,
 }
 
+struct RequestTarget<'a> {
+    origin: Option<AbsoluteFormOrigin<'a>>,
+    target: &'a str,
+}
+
+impl fmt::Display for RequestTarget<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(origin) = &self.origin {
+            write!(f, "{origin}")?;
+        }
+        if self.target.starts_with('?') {
+            f.write_str("/")?;
+        }
+        f.write_str(self.target)
+    }
+}
+
 /// Scheme, host and port that start an absolute-form request target.
-pub(crate) struct AbsoluteFormOrigin<'a> {
+struct AbsoluteFormOrigin<'a> {
     scheme: &'a Scheme,
     host: &'a str,
     port: Option<u16>,

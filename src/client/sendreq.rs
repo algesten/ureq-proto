@@ -6,7 +6,7 @@ use http::uri::Scheme;
 use http::{HeaderMap, HeaderValue, Method, Uri, Version, header};
 
 use crate::Error;
-use crate::client::amended::{AbsoluteFormOrigin, AmendedRequest};
+use crate::client::amended::AmendedRequest;
 use crate::ext::{AuthorityExt, MethodExt, SchemeExt};
 use crate::util::Writer;
 
@@ -212,12 +212,7 @@ fn try_write_prelude(
 fn try_write_prelude_part(request: &AmendedRequest, state: &mut BodyState, w: &mut Writer) -> bool {
     match &mut state.phase {
         RequestPhase::Line => {
-            let origin = if state.absolute_form {
-                request.absolute_form_origin()
-            } else {
-                None
-            };
-            let success = do_write_send_line(request.prelude(), origin, w);
+            let success = do_write_send_line(request.prelude(state.absolute_form), w);
             if success {
                 state.phase = RequestPhase::Headers(0);
             }
@@ -243,25 +238,8 @@ fn try_write_prelude_part(request: &AmendedRequest, state: &mut BodyState, w: &m
     }
 }
 
-fn do_write_send_line(
-    line: (&Method, &str, Version),
-    origin: Option<AbsoluteFormOrigin>,
-    w: &mut Writer,
-) -> bool {
-    // Ensure origin-form request-target starts with "/" when only a query is present
-    // per RFC 9112 §3.2.1 (@https://datatracker.ietf.org/doc/html/rfc9112#section-3.2.1).
-    let need_initial_slash = line.1.starts_with('?');
-    let slash = if need_initial_slash { "/" } else { "" };
-
-    w.try_write(|w| {
-        write!(w, "{} ", line.0)?;
-        if let Some(origin) = &origin {
-            // Absolute-form per RFC 9112 §3.2.2: the path that follows always
-            // starts with "/".
-            write!(w, "{}", origin)?;
-        }
-        write!(w, "{}{} {:?}\r\n", slash, line.1, line.2)
-    })
+fn do_write_send_line(line: (&Method, impl std::fmt::Display, Version), w: &mut Writer) -> bool {
+    w.try_write(|w| write!(w, "{} {} {:?}\r\n", line.0, line.1, line.2))
 }
 
 fn do_write_headers<'a, I>(headers: I, index: &mut usize, last_index: usize, w: &mut Writer)
