@@ -4,6 +4,8 @@ use crate::util::compare_lowercase_ascii;
 
 #[cfg(feature = "server")]
 pub(crate) trait StatusCodeExt {
+    fn is_final(&self) -> bool;
+
     /// Check if the status code requires a body according to HTTP spec.
     ///
     /// According to the HTTP specification, the following status codes must not include a message body:
@@ -17,6 +19,10 @@ pub(crate) trait StatusCodeExt {
 
 #[cfg(feature = "server")]
 impl StatusCodeExt for StatusCode {
+    fn is_final(&self) -> bool {
+        (200..=599).contains(&self.as_u16())
+    }
+
     fn body_allowed(&self) -> bool {
         !self.is_informational()
             && *self != StatusCode::NO_CONTENT
