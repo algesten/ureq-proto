@@ -331,6 +331,7 @@ pub(crate) struct BodyState {
     writer: BodyWriter,
     reader: Option<BodyReader>,
     allow_non_standard_methods: bool,
+    absolute_form: bool,
     stop_on_chunk_boundary: bool,
 }
 

@@ -1,13 +1,13 @@
 use std::{fmt, mem};
 
-use http::uri::PathAndQuery;
+use http::uri::{PathAndQuery, Scheme};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Uri, Version, header};
 
 use crate::Error;
 use crate::body::{BodyWriter, parse_content_length_value};
 use crate::client::rawheaders::HeaderCasing;
 use crate::ext::HeaderIterExt;
-use crate::ext::MethodExt;
+use crate::ext::{MethodExt, SchemeExt};
 
 /// `Request` with amends.
 ///
@@ -83,7 +83,7 @@ impl AmendedRequest {
         self.request.uri()
     }
 
-    pub fn prelude(&self) -> (&Method, &str, Version) {
+    pub fn prelude(&self, absolute_form: bool) -> (&Method, impl fmt::Display + '_, Version) {
         let r = &self.request;
 
         let target = if r.method() == Method::CONNECT {
@@ -96,7 +96,27 @@ impl AmendedRequest {
                 .unwrap_or("/")
         };
 
-        (r.method(), target, r.version())
+        let origin = if absolute_form && r.method() != Method::CONNECT {
+            self.absolute_form_origin()
+        } else {
+            None
+        };
+
+        (r.method(), RequestTarget { origin, target }, r.version())
+    }
+
+    /// The `scheme://host[:port]` to put before the path for an absolute-form
+    /// request target.
+    ///
+    /// Returns `None` when the URI has no scheme or host.
+    fn absolute_form_origin(&self) -> Option<AbsoluteFormOrigin<'_>> {
+        let uri = self.uri();
+        let scheme = uri.scheme()?;
+        // Not authority(): the userinfo must not end up in the request line.
+        let host = uri.host()?;
+        let port = uri.port_u16().filter(|p| Some(*p) != scheme.default_port());
+
+        Some(AbsoluteFormOrigin { scheme, host, port })
     }
 
     pub fn set_header<K, V>(&mut self, name: K, value: V) -> Result<(), Error>
@@ -356,6 +376,41 @@ pub(crate) struct RequestInfo {
     pub req_host_header: bool,
     pub req_auth_header: bool,
     pub req_body_header: bool,
+}
+
+struct RequestTarget<'a> {
+    origin: Option<AbsoluteFormOrigin<'a>>,
+    target: &'a str,
+}
+
+impl fmt::Display for RequestTarget<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(origin) = &self.origin {
+            write!(f, "{origin}")?;
+        }
+        if self.target.starts_with('?') {
+            f.write_str("/")?;
+        }
+        f.write_str(self.target)
+    }
+}
+
+/// Scheme, host and port that start an absolute-form request target.
+struct AbsoluteFormOrigin<'a> {
+    scheme: &'a Scheme,
+    host: &'a str,
+    port: Option<u16>,
+}
+
+impl fmt::Display for AbsoluteFormOrigin<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // host() keeps the brackets of an IPv6 address.
+        write!(f, "{}://{}", self.scheme, self.host)?;
+        if let Some(port) = self.port {
+            write!(f, ":{}", port)?;
+        }
+        Ok(())
+    }
 }
 
 impl fmt::Debug for AmendedRequest {
