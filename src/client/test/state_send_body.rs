@@ -111,6 +111,10 @@ fn write_with_chunked() {
 
     assert!(!call.can_proceed());
 
+    let mut short = [0; 4];
+    assert_eq!(call.write(&[], &mut short).unwrap(), (0, 0));
+    assert!(!call.can_proceed());
+
     // write end
     let (input_used, output_used) = call.write(&[], &mut output).unwrap();
     assert_eq!(input_used, 0);
