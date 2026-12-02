@@ -1,3 +1,4 @@
+use std::fmt;
 use std::io::Write;
 
 use base64::Engine;
@@ -238,7 +239,7 @@ fn try_write_prelude_part(request: &AmendedRequest, state: &mut BodyState, w: &m
     }
 }
 
-fn do_write_send_line(line: (&Method, impl std::fmt::Display, Version), w: &mut Writer) -> bool {
+fn do_write_send_line(line: (&Method, impl fmt::Display, Version), w: &mut Writer) -> bool {
     w.try_write(|w| write!(w, "{} {} {:?}\r\n", line.0, line.1, line.2))
 }
 
