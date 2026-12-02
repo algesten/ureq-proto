@@ -5,8 +5,10 @@ use crate::body::BodyWriter;
 use crate::parser::{try_parse_partial_response, try_parse_response};
 
 use super::state::Await100;
-use super::{Await100Result, Call, MAX_RESPONSE_HEADERS};
+use super::{Await100Result, Call};
 use crate::CloseReason;
+
+const MAX_AWAIT_100_RESPONSE_HEADERS: usize = 32;
 
 impl Call<Await100> {
     /// Attempt to read a 100-continue response.
@@ -27,17 +29,20 @@ impl Call<Await100> {
     /// * `Err(e)` - some error that is not recoverable
     pub fn try_read_100(&mut self, input: &[u8]) -> Result<usize, Error> {
         // Parse a full interim/final response. RFC 9110 §15.2 allows header fields on
-        // 1xx responses, so use the same header limit as for other responses.
-        let result = try_parse_response::<MAX_RESPONSE_HEADERS>(input).and_then(|response| {
-            if let Some((used, response)) = response {
-                return Ok(Some((used, response.status())));
-            }
+        // 1xx responses. Bound the scratch space used while waiting for 100 Continue.
+        let result =
+            try_parse_response::<MAX_AWAIT_100_RESPONSE_HEADERS>(input).and_then(|response| {
+                if let Some((used, response)) = response {
+                    return Ok(Some((used, response.status())));
+                }
 
-            // A final status is enough to stop the upload. Leave the response
-            // bytes for RecvResponse, which will finish reading the headers.
-            Ok(try_parse_partial_response::<MAX_RESPONSE_HEADERS>(input)?
-                .map(|response| (0, response.status())))
-        });
+                // A final status is enough to stop the upload. Leave the response
+                // bytes for RecvResponse, which will finish reading the headers.
+                Ok(
+                    try_parse_partial_response::<MAX_AWAIT_100_RESPONSE_HEADERS>(input)?
+                        .map(|response| (0, response.status())),
+                )
+            });
 
         let (used, status) = match result {
             Ok(Some(response)) => response,
