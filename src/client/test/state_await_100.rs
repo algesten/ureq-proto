@@ -124,6 +124,32 @@ fn proceed_after_403_with_headers() {
 }
 
 #[test]
+fn proceed_after_100_continue_with_headers() {
+    let scenario = Scenario::builder()
+        .put("https://q.test")
+        .header("expect", "100-continue")
+        .build();
+
+    let mut call = scenario.to_await_100();
+
+    // Traefik (and others) put Alt-Svc on interim 100 responses.
+    let input = b"HTTP/1.1 100 Continue\r\nAlt-Svc: h3=\":443\"; ma=2592000\r\n\r\n";
+    let n = call.try_read_100(input).unwrap();
+    assert_eq!(n, input.len());
+
+    assert!(!call.can_keep_await_100());
+
+    let inner = call.inner();
+    assert!(inner.state.writer.has_body());
+    assert!(inner.close_reason.is_empty());
+
+    match call.proceed() {
+        Ok(Await100Result::SendBody(_)) => {}
+        _ => panic!("100 Continue with headers should still proceed to SendBody"),
+    }
+}
+
+#[test]
 fn consume_102_processing_and_continue_waiting() {
     let scenario = Scenario::builder()
         .put("https://q.test")
