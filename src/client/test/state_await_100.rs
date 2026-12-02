@@ -107,7 +107,7 @@ fn proceed_after_403_with_headers() {
 
     let mut call = scenario.to_await_100();
 
-    let input = b"HTTP/1.1 403 Forbidden\r\nContent-Length: 100\r\n\r\n";
+    let input = b"HTTP/1.1 403 Forbidden\r\nContent-Length: 100\r\n";
     let n = call.try_read_100(input).unwrap();
     assert_eq!(n, 0);
 
