@@ -27,8 +27,6 @@ pub fn try_parse_response<const N: usize>(
         Ok(v) => v,
         Err(e) => {
             return Err(if e == httparse::Error::TooManyHeaders {
-                // For expect-100 we use this value to detect that the server
-                // sent a regular response instead of a 100-continue.
                 Error::HttpParseTooManyHeaders
             } else {
                 e.into()
@@ -96,8 +94,6 @@ pub fn try_parse_partial_response<const N: usize>(
         Ok(_) => {}
         Err(e) => {
             return Err(if e == httparse::Error::TooManyHeaders {
-                // For expect-100 we use this value to detect that the server
-                // sent a regular response instead of a 100-continue.
                 Error::HttpParseTooManyHeaders
             } else {
                 e.into()
@@ -166,8 +162,6 @@ pub fn try_parse_request<const N: usize>(
         Ok(v) => v,
         Err(e) => {
             return Err(if e == httparse::Error::TooManyHeaders {
-                // For expect-100 we use this value to detect that the server
-                // sent a regular response instead of a 100-continue.
                 Error::HttpParseTooManyHeaders
             } else {
                 e.into()
