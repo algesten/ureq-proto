@@ -1,3 +1,4 @@
+use super::MAX_RESPONSE_HEADERS;
 use http::StatusCode;
 
 use crate::Error;
@@ -27,9 +28,8 @@ impl Call<Await100> {
     /// * `Err(e)` - some error that is not recoverable
     pub fn try_read_100(&mut self, input: &[u8]) -> Result<usize, Error> {
         // Parse a full interim/final response. RFC 9110 §15.2 allows header fields on
-        // 1xx responses (e.g. Traefik puts Alt-Svc on 100 Continue), so allow a modest
-        // number of headers and ignore them for 100 Continue.
-        match try_parse_response::<32>(input) {
+        // 1xx responses, so use the same header limit as for other responses.
+        match try_parse_response::<MAX_RESPONSE_HEADERS>(input) {
             Ok(v) => match v {
                 Some((input_used, response)) => {
                     let status = response.status();
@@ -66,15 +66,7 @@ impl Call<Await100> {
             Err(e) => {
                 self.inner.await_100_continue = false;
 
-                if e == Error::HttpParseTooManyHeaders {
-                    // More headers than we budgeted for on the interim parse. Treat as a
-                    // final response already in flight and do not send the body.
-                    self.inner.close_reason.push(CloseReason::Not100Continue);
-                    self.inner.state.writer = BodyWriter::new_none();
-                    Ok(0)
-                } else {
-                    Err(e)
-                }
+                Err(e)
             }
         }
     }
