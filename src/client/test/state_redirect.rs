@@ -193,6 +193,7 @@ fn change_redirect_methods() {
                 (Method::OPTIONS, Some(Method::GET)),
                 (Method::CONNECT, Some(Method::GET)),
                 (Method::TRACE, Some(Method::GET)),
+                (Method::QUERY, None),
             ],
         ),
         (
@@ -207,6 +208,7 @@ fn change_redirect_methods() {
                 (Method::OPTIONS, Some(Method::GET)),
                 (Method::CONNECT, Some(Method::GET)),
                 (Method::TRACE, Some(Method::GET)),
+                (Method::QUERY, None),
             ],
         ),
         (
@@ -221,6 +223,7 @@ fn change_redirect_methods() {
                 (Method::OPTIONS, Some(Method::OPTIONS)),
                 (Method::CONNECT, Some(Method::CONNECT)),
                 (Method::TRACE, Some(Method::TRACE)),
+                (Method::QUERY, None),
             ],
         ),
         (
@@ -235,8 +238,10 @@ fn change_redirect_methods() {
                 (Method::OPTIONS, Some(Method::OPTIONS)),
                 (Method::CONNECT, Some(Method::CONNECT)),
                 (Method::TRACE, Some(Method::TRACE)),
+                (Method::QUERY, None),
             ],
         ),
+        (StatusCode::SEE_OTHER, &[(Method::QUERY, Some(Method::GET))]),
     ];
 
     for (status, methods) in METHOD_CHANGES {

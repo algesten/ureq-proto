@@ -55,10 +55,14 @@ impl MethodExt for Method {
             || self == Method::OPTIONS
             || self == Method::TRACE
             || self == Method::PATCH
+            || self == Method::QUERY
     }
 
     fn need_request_body(&self) -> bool {
-        self == Method::POST || self == Method::PUT || self == Method::PATCH
+        self == Method::POST
+            || self == Method::PUT
+            || self == Method::PATCH
+            || self == Method::QUERY
     }
 
     fn allow_request_body(&self) -> bool {

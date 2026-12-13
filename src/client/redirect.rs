@@ -63,6 +63,11 @@ impl Call<Redirect> {
             // to GET on a redirect.
             if matches!(*method, Method::GET | Method::HEAD) {
                 method.clone()
+            } else if method == Method::QUERY
+                && matches!(status, StatusCode::MOVED_PERMANENTLY | StatusCode::FOUND)
+            {
+                // QUERY does not change to GET on 301/302: https://www.rfc-editor.org/rfc/rfc10008#section-2.5
+                return Ok(None);
             } else {
                 Method::GET
             }
