@@ -10,15 +10,14 @@ use super::{Call, RedirectAuthHeaders};
 impl Call<Redirect> {
     /// Construct a new `Call` by following the redirect.
     ///
-    /// There are some rules when following a redirect.
-    ///
-    /// * For 307/308
-    ///     * POST/PUT results in `None`, since we do not allow redirecting a request body
-    ///     * DELETE is intentionally excluded: <https://stackoverflow.com/questions/299628>
-    ///     * All other methods retain the method in the redirect
-    /// * Other redirect (301, 302, etc)
-    ///     * HEAD results in HEAD in the redirect
-    ///     * All other methods becomes GET
+    /// * For 307/308, POST, PUT, PATCH, and QUERY return `None` because replaying
+    ///   the request would require resending its body. DELETE is
+    ///   [excluded intentionally](https://stackoverflow.com/questions/299628).
+    ///   Other methods are retained.
+    /// * For 301/302, QUERY returns `None` because
+    ///   [RFC 10008 §2.5](https://www.rfc-editor.org/rfc/rfc10008.html#section-2.5)
+    ///   requires preserving the method when following the redirect.
+    /// * For other cases, GET and HEAD are retained. Other methods become GET.
     pub fn as_new_call(
         &mut self,
         redirect_auth_headers: RedirectAuthHeaders,
