@@ -275,6 +275,10 @@ impl AmendedRequest {
 }
 
 fn join(base: Uri, location: &str) -> Result<Uri, Error> {
+    if location.is_empty() {
+        return Err(Error::BadLocationHeader(location.to_string()));
+    }
+
     let mut parts = base.into_parts();
 
     // RFC 9110 §10.2.2 allows a fragment in Location, while http::Uri rejects '#'.
@@ -313,23 +317,32 @@ fn join(base: Uri, location: &str) -> Result<Uri, Error> {
 
     if location_ref.starts_with('/') {
         // Location is root-relative, i.e. we keep the
-        // authority of the base uri but replace the path
-
-        let pq: PathAndQuery = location_ref
-            .parse()
-            .map_err(|_| Error::BadLocationHeader(location.to_string()))?;
+        // authority of the base uri but replace the path (normalizing dot segments).
+        let (abs_path, abs_query) = match location_ref.split_once('?') {
+            Some((p, q)) => (p, Some(q)),
+            None => (location_ref, None),
+        };
+        let norm_path = if abs_path == "/" {
+            "/".to_string()
+        } else {
+            join_relative("/", &abs_path[1..], location)?
+        };
+        let pq: PathAndQuery = match abs_query {
+            Some(q) => format!("{}?{}", norm_path, q).parse(),
+            None => norm_path.parse(),
+        }
+        .map_err(|_| Error::BadLocationHeader(location.to_string()))?;
 
         parts.path_and_query = Some(pq);
     } else {
-        // Location is relative, i.e. y/foo.html, ?query, ../ or ./ which means
-        // we should interpret it against the base uri path (RFC 3986 §5.2.2).
+        // Location is relative, i.e. y/foo.html, ?query, #frag, ../ or ./ which means
+        // we should interpret it against the base uri path (matching curl -L).
         let base_path = parts
             .path_and_query
             .as_ref()
             .map(|p| p.path())
             .filter(|p| !p.is_empty())
             .unwrap_or("/");
-        let base_query = parts.path_and_query.as_ref().and_then(|p| p.query());
 
         let (rel_path, rel_query) = match location_ref.split_once('?') {
             Some((p, q)) => (p, Some(q)),
@@ -337,11 +350,18 @@ fn join(base: Uri, location: &str) -> Result<Uri, Error> {
         };
 
         let pq: PathAndQuery = if rel_path.is_empty() {
-            match rel_query.or(base_query) {
+            match rel_query {
                 Some(q) => format!("{}?{}", base_path, q).parse(),
-                None => base_path.parse(),
+                // Fragment-only Location (e.g. "#section") resolves to the base directory,
+                // dropping any base query (matching curl -L).
+                None => join_relative(base_path, ".", location)?.parse(),
             }
         } else {
+            // RFC 3986 §4.2: the first segment of a relative-path reference cannot
+            // contain ':' (segment-nz-nc); otherwise it is an invalid/unsupported scheme.
+            if rel_path.split('/').next().is_some_and(|s| s.contains(':')) {
+                return Err(Error::BadLocationHeader(location.to_string()));
+            }
             let total_path = join_relative(base_path, rel_path, location)?;
             match rel_query {
                 Some(q) => format!("{}?{}", total_path, q).parse(),
@@ -363,12 +383,6 @@ fn join_relative(base_path: &str, rel_path: &str, location: &str) -> Result<Stri
     assert!(!base_path.is_empty());
     // we should not attempt to join relative if rel_path is empty or starts with "/"
     assert!(!rel_path.is_empty() && !rel_path.starts_with('/'));
-
-    // RFC 3986 §4.2: the first segment of a relative-path reference cannot
-    // contain ':' (segment-nz-nc); otherwise it is an invalid/unsupported scheme.
-    if rel_path.split('/').next().is_some_and(|s| s.contains(':')) {
-        return Err(Error::BadLocationHeader(location.to_string()));
-    }
 
     let mut joiner: Vec<&str> = base_path.split('/').collect();
 
@@ -516,13 +530,17 @@ mod test {
     #[test]
     fn join_query_empty_and_fragments() {
         let base: Uri = "https://example.com/a/b?old=1".parse().unwrap();
+        assert_eq!(
+            join(base.clone(), "").unwrap_err(),
+            Error::BadLocationHeader(String::new())
+        );
         for (location, expected) in [
             ("?page=2", "https://example.com/a/b?page=2"),
             ("?", "https://example.com/a/b?"),
-            ("", "https://example.com/a/b?old=1"),
-            ("#section", "https://example.com/a/b?old=1"),
+            ("#section", "https://example.com/a/"),
             ("?page=2#section", "https://example.com/a/b?page=2"),
             ("/c#section", "https://example.com/c"),
+            ("/x/../y", "https://example.com/y"),
             ("//other.example.com/c#s", "https://other.example.com/c"),
             ("http://other.example.com/c#s", "http://other.example.com/c"),
             (
@@ -549,7 +567,7 @@ mod test {
             ("https://example.com/a/b", "c/.", "https://example.com/a/c/"),
             ("https://example.com/a/b", "c/..", "https://example.com/a/"),
             ("http://example.com?q=1", "bar", "http://example.com/bar"),
-            ("http://example.com?q=1", "#top", "http://example.com/?q=1"),
+            ("http://example.com?q=1", "#top", "http://example.com/"),
         ] {
             let base: Uri = base.parse().unwrap();
             assert_eq!(join(base, location).unwrap(), expected, "{location}");
