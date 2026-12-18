@@ -1,6 +1,6 @@
 use std::{fmt, mem};
 
-use http::uri::{PathAndQuery, Scheme};
+use http::uri::Scheme;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Uri, Version, header};
 
 use crate::Error;
@@ -279,143 +279,80 @@ fn join(base: Uri, location: &str) -> Result<Uri, Error> {
         return Err(Error::BadLocationHeader(location.to_string()));
     }
 
-    let mut parts = base.into_parts();
+    let invalid = || Error::BadLocationHeader(location.to_string());
+    let reference = location.split('#').next().unwrap();
 
-    // RFC 9110 §10.2.2 allows a fragment in Location, while http::Uri rejects '#'.
-    let location_ref = location
-        .split_once('#')
-        .map_or(location, |(without_frag, _)| without_frag);
-
-    let maybe = location_ref.parse::<Uri>();
-    let has_scheme = maybe
-        .as_ref()
-        .ok()
-        .map(|u| u.scheme().is_some())
-        .unwrap_or(false);
-
-    if has_scheme {
-        // Location is a complete Uri.
-        // unwrap is ok because has_scheme cannot be true if parsing failed.
-        return Ok(maybe.unwrap());
-    }
-
-    if location_ref.starts_with("//") {
-        // Location is a network-path reference, i.e. it holds its own
-        // authority and we only inherit the scheme of the base uri.
-        // https://datatracker.ietf.org/doc/html/rfc3986#section-4.2
-        let scheme = parts
-            .scheme
-            .as_ref()
-            .ok_or_else(|| Error::BadLocationHeader(location.to_string()))?;
-
-        let joined: Uri = format!("{}:{}", scheme.as_str(), location_ref)
-            .parse()
-            .map_err(|_| Error::BadLocationHeader(location.to_string()))?;
-
-        return Ok(joined);
-    }
-
-    if location_ref.starts_with('/') {
-        // Location is root-relative, i.e. we keep the
-        // authority of the base uri but replace the path (normalizing dot segments).
-        let (abs_path, abs_query) = match location_ref.split_once('?') {
-            Some((p, q)) => (p, Some(q)),
-            None => (location_ref, None),
-        };
-        let norm_path = if abs_path == "/" {
-            "/".to_string()
-        } else {
-            join_relative("/", &abs_path[1..], location)?
-        };
-        let pq: PathAndQuery = match abs_query {
-            Some(q) => format!("{}?{}", norm_path, q).parse(),
-            None => norm_path.parse(),
-        }
-        .map_err(|_| Error::BadLocationHeader(location.to_string()))?;
-
-        parts.path_and_query = Some(pq);
+    // Network-path references inherit only the scheme.
+    let absolute = if reference.starts_with("//") {
+        let scheme = base.scheme().ok_or_else(invalid)?;
+        let uri = format!("{scheme}:{reference}")
+            .parse::<Uri>()
+            .map_err(|_| invalid())?;
+        Some(uri)
     } else {
-        // Location is relative, i.e. y/foo.html, ?query, #frag, ../ or ./ which means
-        // we should interpret it against the base uri path (matching curl -L).
-        let base_path = parts
-            .path_and_query
-            .as_ref()
-            .map(|p| p.path())
-            .filter(|p| !p.is_empty())
-            .unwrap_or("/");
+        reference
+            .parse::<Uri>()
+            .ok()
+            .filter(|uri| uri.scheme().is_some())
+    };
 
-        let (rel_path, rel_query) = match location_ref.split_once('?') {
-            Some((p, q)) => (p, Some(q)),
-            None => (location_ref, None),
-        };
+    let (path, query) = match &absolute {
+        Some(uri) => (uri.path(), uri.query()),
+        None => reference
+            .split_once('?')
+            .map_or((reference, None), |(p, q)| (p, Some(q))),
+    };
 
-        let pq: PathAndQuery = if rel_path.is_empty() {
-            match rel_query {
-                Some(q) => format!("{}?{}", base_path, q).parse(),
-                // Fragment-only Location (e.g. "#section") resolves to the base directory,
-                // dropping any base query (matching curl -L).
-                None => join_relative(base_path, ".", location)?.parse(),
-            }
-        } else {
-            // RFC 3986 §4.2: the first segment of a relative-path reference cannot
-            // contain ':' (segment-nz-nc); otherwise it is an invalid/unsupported scheme.
-            if rel_path.split('/').next().is_some_and(|s| s.contains(':')) {
-                return Err(Error::BadLocationHeader(location.to_string()));
-            }
-            let total_path = join_relative(base_path, rel_path, location)?;
-            match rel_query {
-                Some(q) => format!("{}?{}", total_path, q).parse(),
-                None => total_path.parse(),
-            }
-        }
-        .map_err(|_| Error::BadLocationHeader(location.to_string()))?;
-
-        parts.path_and_query = Some(pq);
+    // A colon in the first relative segment indicates an unsupported or malformed scheme.
+    if path.split('/').next().unwrap().contains(':') {
+        return Err(invalid());
     }
 
-    let uri = Uri::from_parts(parts).map_err(|_| Error::BadLocationHeader(location.to_string()))?;
+    let base_path = if base.path().is_empty() {
+        "/"
+    } else {
+        base.path()
+    };
+    let mut target = if path.is_empty() && query.is_some() {
+        base_path.to_owned()
+    } else {
+        // Like curl, a fragment alone resolves to the base directory.
+        join_path(base_path, path)
+    };
+    if let Some(query) = query {
+        target.push('?');
+        target.push_str(query);
+    }
 
-    Ok(uri)
+    let mut parts = absolute.unwrap_or(base).into_parts();
+    parts.path_and_query = Some(target.parse().map_err(|_| invalid())?);
+    Uri::from_parts(parts).map_err(|_| invalid())
 }
 
-fn join_relative(base_path: &str, rel_path: &str, location: &str) -> Result<String, Error> {
-    // base_path should be at least "/".
-    assert!(!base_path.is_empty());
-    // we should not attempt to join relative if rel_path is empty or starts with "/"
-    assert!(!rel_path.is_empty() && !rel_path.starts_with('/'));
+fn join_path(base_path: &str, path: &str) -> String {
+    let (directory, relative) = match path.strip_prefix('/') {
+        Some(rooted) => ("", rooted),
+        None => (base_path.rsplit_once('/').map_or("", |(dir, _)| dir), path),
+    };
+    let mut segments: Vec<_> = directory.split('/').collect();
 
-    let mut joiner: Vec<&str> = base_path.split('/').collect();
-
-    // "/" => ["", ""]
-    // "/foo" => ["", "foo"]
-    // "/foo/" => ["", "foo", ""]
-    if joiner.len() > 1 {
-        joiner.pop();
-    }
-
-    let mut trailing_slash = false;
-
-    for segment in rel_path.split('/') {
-        if segment == "." {
-            trailing_slash = true;
-        } else if segment == ".." {
-            if joiner.len() == 1 {
-                trace!("Location is relative above root");
-                return Err(Error::BadLocationHeader(location.to_string()));
+    for segment in relative.split('/') {
+        match segment {
+            "." => {}
+            ".." => {
+                // Parent references stop at the root.
+                if segments.len() > 1 {
+                    segments.pop();
+                }
             }
-            joiner.pop();
-            trailing_slash = true;
-        } else {
-            joiner.push(segment);
-            trailing_slash = false;
+            _ => segments.push(segment),
         }
     }
 
-    if trailing_slash {
-        joiner.push("");
+    if matches!(relative.rsplit('/').next(), Some("." | "..")) {
+        segments.push("");
     }
-
-    Ok(joiner.join("/"))
+    segments.join("/")
 }
 
 pub(crate) struct RequestInfo {
@@ -547,6 +484,13 @@ mod test {
                 "login?next=/x/../y/.#s",
                 "https://example.com/a/login?next=/x/../y/.",
             ),
+            (
+                "//other.test:8080/a/../b?q=/x/../y#f",
+                "https://other.test:8080/b?q=/x/../y",
+            ),
+            ("http://other.test/a/./b?x=1#f", "http://other.test/a/b?x=1"),
+            ("//other.test?x=1", "https://other.test/?x=1"),
+            ("http://other.test?x=1", "http://other.test/?x=1"),
             ("./foo:bar", "https://example.com/a/foo:bar"),
         ] {
             assert_eq!(

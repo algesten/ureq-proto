@@ -9,6 +9,7 @@ use super::{Call, RedirectAuthHeaders};
 
 impl Call<Redirect> {
     /// Construct a new `Call` by following the redirect.
+    /// An empty `Location` returns `None` because there is no target to follow.
     ///
     /// * For 307/308, POST, PUT, PATCH, and QUERY return `None` because replaying
     ///   the request would require resending its body. DELETE is
@@ -28,6 +29,7 @@ impl Call<Redirect> {
         };
 
         let location = match header.to_str() {
+            Ok("") => return Ok(None),
             Ok(v) => v,
             Err(_) => {
                 return Err(Error::BadLocationHeader(

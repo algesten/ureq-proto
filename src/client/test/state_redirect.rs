@@ -1,6 +1,5 @@
 use http::{Method, Response, StatusCode, header};
 
-use crate::Error;
 use crate::client::RedirectAuthHeaders;
 use crate::client::test::TestSliceExt;
 
@@ -142,15 +141,13 @@ fn relative_url_parent_overflow_relative() {
         .redirect(StatusCode::FOUND, "../../bar.html")
         .build();
 
-    let error = scenario
+    let call = scenario
         .to_redirect()
         .as_new_call(RedirectAuthHeaders::Never)
-        .unwrap_err();
+        .unwrap()
+        .unwrap();
 
-    assert_eq!(
-        error,
-        Error::BadLocationHeader("../../bar.html".to_string())
-    );
+    assert_eq!(call.uri(), "https://a.test/bar.html");
 }
 
 #[test]
