@@ -182,6 +182,18 @@ fn relative_url_query_fragment_and_dot_segments() {
 }
 
 #[test]
+fn empty_location_stops_redirect() {
+    let call = Scenario::builder()
+        .get("https://a.test/start")
+        .redirect(StatusCode::FOUND, "")
+        .build()
+        .to_redirect()
+        .as_new_call(RedirectAuthHeaders::Never)
+        .unwrap();
+    assert!(call.is_none());
+}
+
+#[test]
 fn last_location_header() {
     let scenario = Scenario::builder()
         .get("https://a.test")

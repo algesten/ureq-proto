@@ -558,6 +558,22 @@ mod test {
     }
 
     #[test]
+    fn join_parent_at_root() {
+        let base: Uri = "https://a.test/start".parse().unwrap();
+        for location in ["/../y", "/x/../../y"] {
+            assert_eq!(join(base.clone(), location).unwrap(), "https://a.test/y");
+        }
+    }
+
+    #[test]
+    fn join_dot_segments_with_authority() {
+        let base: Uri = "https://a.test/start".parse().unwrap();
+        for location in ["//b.test/x/../y", "https://b.test/x/../y"] {
+            assert_eq!(join(base.clone(), location).unwrap(), "https://b.test/y");
+        }
+    }
+
+    #[test]
     fn join_bare_dot_segments_and_empty_base_path() {
         for (base, location, expected) in [
             ("https://example.com/a", ".", "https://example.com/"),
