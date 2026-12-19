@@ -79,6 +79,16 @@ fn partial_redirect_with_empty_header_value() {
 }
 
 #[test]
+fn empty_location_waits_for_complete_response() {
+    let scenario = Scenario::builder().get("https://q.test").build();
+    let mut call = scenario.to_recv_response();
+    let input = b"HTTP/1.1 302 Found\r\nLocation:\r\n";
+    let (used, response) = call.try_response(input, true).unwrap();
+    assert_eq!(used, 0);
+    assert!(response.is_none());
+}
+
+#[test]
 fn accepted_partial_redirect_does_not_wait_for_eof() {
     let scenario = Scenario::builder().get("https://q.test").build();
     let mut call = scenario.to_recv_response();

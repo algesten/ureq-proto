@@ -119,11 +119,10 @@ impl Call<RecvResponse> {
                     return Ok(None);
                 };
 
-                // A redirection must have a location header.
-                let is_complete_redirection =
-                    r.status().is_redirection() && r.headers().contains_key(header::LOCATION);
-
-                if !is_complete_redirection {
+                // An empty Location leaves the response body for the caller.
+                let location = r.headers().get_all(header::LOCATION).iter().next_back();
+                let has_target = location.is_some_and(|v| !v.is_empty());
+                if !r.status().is_redirection() || !has_target {
                     return Ok(None);
                 }
 

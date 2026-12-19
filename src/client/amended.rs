@@ -1,6 +1,6 @@
 use std::{fmt, mem};
 
-use http::uri::{PathAndQuery, Scheme};
+use http::uri::Scheme;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Uri, Version, header};
 
 use crate::Error;
@@ -275,100 +275,84 @@ impl AmendedRequest {
 }
 
 fn join(base: Uri, location: &str) -> Result<Uri, Error> {
-    let mut parts = base.into_parts();
-
-    let maybe = location.parse::<Uri>();
-    let has_scheme = maybe
-        .as_ref()
-        .ok()
-        .map(|u| u.scheme().is_some())
-        .unwrap_or(false);
-
-    if has_scheme {
-        // Location is a complete Uri.
-        // unwrap is ok beause has_scheme cannot be true if parsing failed.
-        return Ok(maybe.unwrap());
+    if location.is_empty() {
+        return Err(Error::BadLocationHeader(location.to_string()));
     }
 
-    if location.starts_with("//") {
-        // Location is a network-path reference, i.e. it holds its own
-        // authority and we only inherit the scheme of the base uri.
-        // https://datatracker.ietf.org/doc/html/rfc3986#section-4.2
-        let scheme = parts
-            .scheme
-            .as_ref()
-            .ok_or_else(|| Error::BadLocationHeader(location.to_string()))?;
+    let invalid = || Error::BadLocationHeader(location.to_string());
+    let reference = location.split('#').next().unwrap();
 
-        let joined: Uri = format!("{}:{}", scheme.as_str(), location)
-            .parse()
-            .map_err(|_| Error::BadLocationHeader(location.to_string()))?;
-
-        return Ok(joined);
-    }
-
-    if location.starts_with("/") {
-        // Location is root-relative, i.e. we keep the
-        // authority of the base uri but replace the path
-
-        let pq: PathAndQuery = location
-            .parse()
-            .map_err(|_| Error::BadLocationHeader(location.to_string()))?;
-
-        parts.path_and_query = Some(pq);
+    // Network-path references inherit only the scheme.
+    let absolute = if reference.starts_with("//") {
+        let scheme = base.scheme().ok_or_else(invalid)?;
+        let uri = format!("{scheme}:{reference}")
+            .parse::<Uri>()
+            .map_err(|_| invalid())?;
+        Some(uri)
     } else {
-        // Location is relative, i.e. y/foo.html, ../ or ./ which means
-        // we should interpret it against the base uri path.
-        let base_path = parts
-            .path_and_query
-            .as_ref()
-            .map(|p| p.path())
-            .unwrap_or("/");
+        reference
+            .parse::<Uri>()
+            .ok()
+            .filter(|uri| uri.scheme().is_some())
+    };
 
-        let total_path = join_relative(base_path, location)?;
+    let (path, query) = match &absolute {
+        Some(uri) => (uri.path(), uri.query()),
+        None => reference
+            .split_once('?')
+            .map_or((reference, None), |(p, q)| (p, Some(q))),
+    };
 
-        let pq: PathAndQuery = total_path
-            .parse()
-            .map_err(|_| Error::BadLocationHeader(location.to_string()))?;
-
-        parts.path_and_query = Some(pq);
+    // A colon in the first relative segment indicates an unsupported or malformed scheme.
+    if path.split('/').next().unwrap().contains(':') {
+        return Err(invalid());
     }
 
-    let uri = Uri::from_parts(parts).map_err(|_| Error::BadLocationHeader(location.to_string()))?;
+    let base_path = if base.path().is_empty() {
+        "/"
+    } else {
+        base.path()
+    };
+    let mut target = if path.is_empty() && query.is_some() {
+        base_path.to_owned()
+    } else {
+        // Like curl, a fragment alone resolves to the base directory.
+        join_path(base_path, path)
+    };
+    if let Some(query) = query {
+        target.push('?');
+        target.push_str(query);
+    }
 
-    Ok(uri)
+    let mut parts = absolute.unwrap_or(base).into_parts();
+    parts.path_and_query = Some(target.parse().map_err(|_| invalid())?);
+    Uri::from_parts(parts).map_err(|_| invalid())
 }
 
-fn join_relative(base_path: &str, location: &str) -> Result<String, Error> {
-    // base_path should be at least "/".
-    assert!(!base_path.is_empty());
-    // we should not attempt to join relative if location starts with "/"
-    assert!(!location.starts_with("/"));
+fn join_path(base_path: &str, path: &str) -> String {
+    let (directory, relative) = match path.strip_prefix('/') {
+        Some(rooted) => ("", rooted),
+        None => (base_path.rsplit_once('/').map_or("", |(dir, _)| dir), path),
+    };
+    let mut segments: Vec<_> = directory.split('/').collect();
 
-    let mut joiner: Vec<&str> = base_path.split('/').collect();
-
-    // "" => [""]
-    // "/" => ["", ""]
-    // "/foo" => ["", "foo"]
-    // "/foo/" => ["", "foo", ""]
-    if joiner.len() > 1 {
-        joiner.pop();
-    }
-
-    for segment in location.split('/') {
-        if segment == "." {
-            // do nothing
-        } else if segment == ".." {
-            if joiner.len() == 1 {
-                trace!("Location is relative above root");
-                return Err(Error::BadLocationHeader(location.to_string()));
+    for segment in relative.split('/') {
+        match segment {
+            "." => {}
+            ".." => {
+                // Parent references stop at the root.
+                if segments.len() > 1 {
+                    segments.pop();
+                }
             }
-            joiner.pop();
-        } else {
-            joiner.push(segment);
+            _ => segments.push(segment),
         }
     }
 
-    Ok(joiner.join("/"))
+    if matches!(relative.rsplit('/').next(), Some("." | "..")) {
+        segments.push("");
+    }
+    segments.join("/")
 }
 
 pub(crate) struct RequestInfo {
@@ -478,6 +462,84 @@ mod test {
         let base: Uri = "https://example.com/x".parse().unwrap();
         let uri = join(base, "//other.example.com:8443/y?q=1").unwrap();
         assert_eq!(uri, "https://other.example.com:8443/y?q=1");
+    }
+
+    #[test]
+    fn join_query_empty_and_fragments() {
+        let base: Uri = "https://example.com/a/b?old=1".parse().unwrap();
+        assert_eq!(
+            join(base.clone(), "").unwrap_err(),
+            Error::BadLocationHeader(String::new())
+        );
+        for (location, expected) in [
+            ("?page=2", "https://example.com/a/b?page=2"),
+            ("?", "https://example.com/a/b?"),
+            ("#section", "https://example.com/a/"),
+            ("?page=2#section", "https://example.com/a/b?page=2"),
+            ("/c#section", "https://example.com/c"),
+            ("/x/../y", "https://example.com/y"),
+            ("//other.example.com/c#s", "https://other.example.com/c"),
+            ("http://other.example.com/c#s", "http://other.example.com/c"),
+            (
+                "login?next=/x/../y/.#s",
+                "https://example.com/a/login?next=/x/../y/.",
+            ),
+            (
+                "//other.test:8080/a/../b?q=/x/../y#f",
+                "https://other.test:8080/b?q=/x/../y",
+            ),
+            ("http://other.test/a/./b?x=1#f", "http://other.test/a/b?x=1"),
+            ("//other.test?x=1", "https://other.test/?x=1"),
+            ("http://other.test?x=1", "http://other.test/?x=1"),
+            ("./foo:bar", "https://example.com/a/foo:bar"),
+        ] {
+            assert_eq!(
+                join(base.clone(), location).unwrap(),
+                expected,
+                "{location}"
+            );
+        }
+    }
+
+    #[test]
+    fn join_parent_at_root() {
+        let base: Uri = "https://a.test/start".parse().unwrap();
+        for location in ["/../y", "/x/../../y"] {
+            assert_eq!(join(base.clone(), location).unwrap(), "https://a.test/y");
+        }
+    }
+
+    #[test]
+    fn join_dot_segments_with_authority() {
+        let base: Uri = "https://a.test/start".parse().unwrap();
+        for location in ["//b.test/x/../y", "https://b.test/x/../y"] {
+            assert_eq!(join(base.clone(), location).unwrap(), "https://b.test/y");
+        }
+    }
+
+    #[test]
+    fn join_bare_dot_segments_and_empty_base_path() {
+        for (base, location, expected) in [
+            ("https://example.com/a", ".", "https://example.com/"),
+            ("https://example.com/a/b", "..", "https://example.com/"),
+            ("https://example.com/a/b/c", ".", "https://example.com/a/b/"),
+            ("https://example.com/a/b/c", "..", "https://example.com/a/"),
+            ("https://example.com/a/b", "c/.", "https://example.com/a/c/"),
+            ("https://example.com/a/b", "c/..", "https://example.com/a/"),
+            ("http://example.com?q=1", "bar", "http://example.com/bar"),
+            ("http://example.com?q=1", "#top", "http://example.com/"),
+        ] {
+            let base: Uri = base.parse().unwrap();
+            assert_eq!(join(base, location).unwrap(), expected, "{location}");
+        }
+
+        let base: Uri = "https://example.com/a/b".parse().unwrap();
+        for bad in ["http://", "http:/foo", "mailto:user@example.com", ":foo"] {
+            assert_eq!(
+                join(base.clone(), bad).unwrap_err(),
+                Error::BadLocationHeader(bad.to_string())
+            );
+        }
     }
 }
 

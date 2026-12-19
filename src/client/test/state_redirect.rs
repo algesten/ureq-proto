@@ -1,6 +1,5 @@
 use http::{Method, Response, StatusCode, header};
 
-use crate::Error;
 use crate::client::RedirectAuthHeaders;
 use crate::client::test::TestSliceExt;
 
@@ -142,15 +141,53 @@ fn relative_url_parent_overflow_relative() {
         .redirect(StatusCode::FOUND, "../../bar.html")
         .build();
 
-    let error = scenario
+    let call = scenario
         .to_redirect()
         .as_new_call(RedirectAuthHeaders::Never)
-        .unwrap_err();
+        .unwrap()
+        .unwrap();
 
-    assert_eq!(
-        error,
-        Error::BadLocationHeader("../../bar.html".to_string())
-    );
+    assert_eq!(call.uri(), "https://a.test/bar.html");
+}
+
+#[test]
+fn relative_url_query_fragment_and_dot_segments() {
+    for (origin, location, expected) in [
+        (
+            "https://a.test/search?page=1",
+            "?page=2",
+            "https://a.test/search?page=2",
+        ),
+        (
+            "https://a.test/app/start",
+            "login?next=/../../ok#top",
+            "https://a.test/app/login?next=/../../ok",
+        ),
+        ("https://a.test/x/foo.html", "..", "https://a.test/"),
+        ("https://a.test?query=1", "next", "https://a.test/next"),
+    ] {
+        let call = Scenario::builder()
+            .get(origin)
+            .redirect(StatusCode::FOUND, location)
+            .build()
+            .to_redirect()
+            .as_new_call(RedirectAuthHeaders::Never)
+            .unwrap()
+            .unwrap();
+        assert_eq!(call.uri().to_string(), expected, "{origin} -> {location}");
+    }
+}
+
+#[test]
+fn empty_location_stops_redirect() {
+    let call = Scenario::builder()
+        .get("https://a.test/start")
+        .redirect(StatusCode::FOUND, "")
+        .build()
+        .to_redirect()
+        .as_new_call(RedirectAuthHeaders::Never)
+        .unwrap();
+    assert!(call.is_none());
 }
 
 #[test]
