@@ -74,6 +74,8 @@ impl Call<Redirect> {
             }
         };
 
+        let is_method_changed = new_method != *method;
+
         let mut request = previous.take_request();
 
         // The calculated redirect method
@@ -100,6 +102,16 @@ impl Call<Redirect> {
         }
         headers.remove(header::COOKIE);
         headers.remove(header::CONTENT_LENGTH);
+        if is_method_changed {
+            // The body is not sent again, so neither are the headers about it.
+            // https://www.rfc-editor.org/rfc/rfc9110#section-15.4
+            headers.remove(header::CONTENT_ENCODING);
+            headers.remove(header::CONTENT_LANGUAGE);
+            headers.remove(header::CONTENT_LOCATION);
+            headers.remove(header::CONTENT_TYPE);
+            headers.remove(header::TRANSFER_ENCODING);
+            headers.remove(header::EXPECT);
+        }
 
         // Next state
         let next = Call::new(request)?;

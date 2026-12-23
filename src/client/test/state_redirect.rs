@@ -518,6 +518,66 @@ fn dont_keep_content_length() {
 }
 
 #[test]
+fn dont_keep_body_headers_when_method_changes() {
+    let scenario = Scenario::builder()
+        .post("https://a.test/foo")
+        .header("content-encoding", "gzip")
+        .header("content-language", "en")
+        .header("content-location", "/foo")
+        .header("content-type", "application/json")
+        .header("expect", "100-continue")
+        .header("transfer-encoding", "chunked")
+        .header("x-my", "ya")
+        .redirect(StatusCode::FOUND, "https://b.test/bar")
+        .build();
+
+    let mut call = scenario
+        .to_redirect()
+        .as_new_call(RedirectAuthHeaders::Never)
+        .unwrap()
+        .unwrap()
+        .proceed();
+
+    let mut o = vec![0; 1024];
+
+    let n = call.write(&mut o).unwrap();
+
+    let cmp = "\
+            GET /bar HTTP/1.1\r\n\
+            host: b.test\r\n\
+            x-my: ya\r\n\
+            \r\n";
+    assert_eq!(o[..n].as_str(), cmp);
+}
+
+#[test]
+fn keep_content_type_when_method_is_retained() {
+    let scenario = Scenario::builder()
+        .get("https://a.test/foo")
+        .header("content-type", "application/json")
+        .redirect(StatusCode::FOUND, "https://b.test/bar")
+        .build();
+
+    let mut call = scenario
+        .to_redirect()
+        .as_new_call(RedirectAuthHeaders::Never)
+        .unwrap()
+        .unwrap()
+        .proceed();
+
+    let mut o = vec![0; 1024];
+
+    let n = call.write(&mut o).unwrap();
+
+    let cmp = "\
+            GET /bar HTTP/1.1\r\n\
+            host: b.test\r\n\
+            content-type: application/json\r\n\
+            \r\n";
+    assert_eq!(o[..n].as_str(), cmp);
+}
+
+#[test]
 fn can_set_cookie_on_redirected_request() {
     let scenario = Scenario::builder()
         .get("https://a.test")
