@@ -418,6 +418,36 @@ fn dont_keep_cookie_header() {
 }
 
 #[test]
+fn keep_host_header_only_for_same_host() {
+    for (location, expected) in [
+        ("/bar", "virtual.test"),
+        ("https://A.test:8443/bar", "virtual.test"),
+        ("https://b.test/bar", "b.test"),
+        ("//b.test:8443/bar", "b.test:8443"),
+    ] {
+        let scenario = Scenario::builder()
+            .get("https://a.test/foo")
+            .header("host", "virtual.test")
+            .redirect(StatusCode::FOUND, location)
+            .build();
+
+        let mut call = scenario
+            .to_redirect()
+            .as_new_call(RedirectAuthHeaders::Never)
+            .unwrap()
+            .unwrap()
+            .proceed();
+
+        let mut o = vec![0; 1024];
+
+        let n = call.write(&mut o).unwrap();
+
+        let cmp = format!("GET /bar HTTP/1.1\r\nhost: {expected}\r\n\r\n");
+        assert_eq!(o[..n].as_str(), cmp, "{location}");
+    }
+}
+
+#[test]
 fn dont_keep_content_length() {
     let scenario = Scenario::builder()
         .post("https://a.test/foo")
