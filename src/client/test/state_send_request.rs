@@ -1,6 +1,8 @@
 use crate::Error;
 use crate::client::Call;
 use crate::client::SendRequestResult;
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use http::{Method, Request};
 
 use super::TestSliceExt;
@@ -170,6 +172,25 @@ fn absolute_form_leaves_out_userinfo() {
     assert!(!written.contains("user:pass"));
     // The target credentials still go in Authorization.
     assert!(written.contains("authorization: Basic dXNlcjpwYXNz\r\n"));
+}
+
+#[test]
+fn userinfo_is_percent_decoded() {
+    for (userinfo, credentials) in [
+        ("us%40er:p%3Ass%2F%25", &b"us@er:p:ss/%"[..]),
+        ("us%40er", b"us@er:"),
+        ("a+b:c+d", b"a+b:c+d"),
+        ("user:%E5%FF", b"user:\xE5\xFF"),
+    ] {
+        let uri = format!("http://{userinfo}@q.test/a");
+        let written = write_absolute_form(Request::get(uri).body(()).unwrap());
+
+        let header = format!(
+            "authorization: Basic {}\r\n",
+            BASE64_STANDARD.encode(credentials)
+        );
+        assert!(written.contains(&header), "{userinfo}: {written}");
+    }
 }
 
 #[test]

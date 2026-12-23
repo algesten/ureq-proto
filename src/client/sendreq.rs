@@ -5,6 +5,7 @@ use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use http::uri::Scheme;
 use http::{HeaderMap, HeaderValue, Method, Uri, Version, header};
+use percent_encoding::percent_decode_str;
 
 use crate::Error;
 use crate::client::amended::AmendedRequest;
@@ -144,7 +145,11 @@ impl Call<SendRequest> {
                 if auth.userinfo().is_some() && !info.req_auth_header {
                     let user = auth.username().unwrap_or_default();
                     let pass = auth.password().unwrap_or_default();
-                    let creds = BASE64_STANDARD.encode(format!("{}:{}", user, pass));
+                    // The userinfo is percent-encoded in the uri, but not in the header.
+                    let mut creds: Vec<u8> = percent_decode_str(user).collect();
+                    creds.push(b':');
+                    creds.extend(percent_decode_str(pass));
+                    let creds = BASE64_STANDARD.encode(creds);
                     let auth = format!("Basic {}", creds);
                     self.inner.request.set_header(header::AUTHORIZATION, auth)?;
                 }
