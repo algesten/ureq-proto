@@ -103,6 +103,16 @@ impl Reply<RecvRequest> {
             self.inner.force_recv_body,
             request.headers(),
         )?;
+
+        // RFC 9110 section 9.3.2: request framing is independent of the method. A body
+        // that is ignored because of the method is still on the connection, and must
+        // not be read as the next request.
+        let framed = BodyReader::for_request(http10, method, true, request.headers())?;
+        if framed.has_body() && !reader.has_body() {
+            self.inner
+                .record_close_reason(CloseReason::UnreadRequestBody);
+        }
+
         self.inner.state.reader = Some(reader);
 
         Ok(Some((input_used, request)))
