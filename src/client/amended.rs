@@ -280,7 +280,8 @@ fn join(base: Uri, location: &str) -> Result<Uri, Error> {
     }
 
     let invalid = || Error::BadLocationHeader(location.to_string());
-    let reference = location.split('#').next().unwrap();
+    let reference = encode_location(location.split('#').next().unwrap());
+    let reference = reference.as_str();
 
     // Network-path references inherit only the scheme.
     let absolute = if reference.starts_with("//") {
@@ -327,6 +328,32 @@ fn join(base: Uri, location: &str) -> Result<Uri, Error> {
     let mut parts = absolute.unwrap_or(base).into_parts();
     parts.path_and_query = Some(target.parse().map_err(|_| invalid())?);
     Uri::from_parts(parts).map_err(|_| invalid())
+}
+
+/// Encodes the characters that servers put in a location as they are, but that
+/// are not allowed in a URI.
+///
+/// Like curl, a space is `%20` in the path and `+` in the query.
+fn encode_location(location: &str) -> String {
+    let mut encoded = String::with_capacity(location.len());
+    let mut in_query = false;
+
+    for c in location.chars() {
+        match c {
+            ' ' if in_query => encoded.push('+'),
+            ' ' | '"' | '<' | '>' | '`' | '\u{80}'.. => {
+                for b in c.encode_utf8(&mut [0; 4]).bytes() {
+                    encoded.push_str(&format!("%{b:02X}"));
+                }
+            }
+            _ => {
+                in_query |= c == '?';
+                encoded.push(c);
+            }
+        }
+    }
+
+    encoded
 }
 
 fn join_path(base_path: &str, path: &str) -> String {
@@ -497,6 +524,38 @@ mod test {
                 join(base.clone(), location).unwrap(),
                 expected,
                 "{location}"
+            );
+        }
+    }
+
+    #[test]
+    fn join_encodes_location() {
+        let base: Uri = "https://a.test/start".parse().unwrap();
+        for (location, expected) in [
+            ("/My report.pdf", "https://a.test/My%20report.pdf"),
+            ("/search?q=my report", "https://a.test/search?q=my+report"),
+            ("/café?q=ü", "https://a.test/caf%C3%A9?q=%C3%BC"),
+            ("https://b.test/日本", "https://b.test/%E6%97%A5%E6%9C%AC"),
+            ("//b.test/é", "https://b.test/%C3%A9"),
+            ("/a\"<b>`", "https://a.test/a%22%3Cb%3E%60"),
+            // What is encoded already stays as it is.
+            (
+                "/My%20caf%C3%A9?q=a+b",
+                "https://a.test/My%20caf%C3%A9?q=a+b",
+            ),
+            ("/start# é", "https://a.test/start"),
+        ] {
+            assert_eq!(
+                join(base.clone(), location).unwrap(),
+                expected,
+                "{location}"
+            );
+        }
+
+        for bad in ["https://é.test/", "https://b c.test/"] {
+            assert_eq!(
+                join(base.clone(), bad).unwrap_err(),
+                Error::BadLocationHeader(bad.to_string())
             );
         }
     }
