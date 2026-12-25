@@ -1,7 +1,7 @@
 use http::{Method, Response, StatusCode, header};
 
-use crate::client::RedirectAuthHeaders;
 use crate::client::test::TestSliceExt;
+use crate::client::{RecvResponseResult, RedirectAuthHeaders, SendRequestResult};
 
 use super::scenario::Scenario;
 
@@ -415,6 +415,78 @@ fn dont_keep_cookie_header() {
             x-my: ya\r\n\
             \r\n";
     assert_eq!(o[..n].as_str(), cmp);
+}
+
+#[test]
+fn keep_host_header_only_for_same_host() {
+    for (location, expected) in [
+        ("/bar", "virtual.test"),
+        ("https://A.test:8443/bar", "virtual.test"),
+        ("https://b.test/bar", "b.test"),
+        ("//b.test:8443/bar", "b.test:8443"),
+    ] {
+        let scenario = Scenario::builder()
+            .get("https://a.test/foo")
+            .header("host", "virtual.test")
+            .redirect(StatusCode::FOUND, location)
+            .build();
+
+        let mut call = scenario
+            .to_redirect()
+            .as_new_call(RedirectAuthHeaders::Never)
+            .unwrap()
+            .unwrap()
+            .proceed();
+
+        let mut o = vec![0; 1024];
+
+        let n = call.write(&mut o).unwrap();
+
+        let cmp = format!("GET /bar HTTP/1.1\r\nhost: {expected}\r\n\r\n");
+        assert_eq!(o[..n].as_str(), cmp, "{location}");
+    }
+}
+
+#[test]
+fn returning_to_original_host_does_not_restore_host_override() {
+    let mut redirect = Scenario::builder()
+        .get("https://a.test/")
+        .header("host", "virtual.test")
+        .redirect(StatusCode::FOUND, "https://b.test/")
+        .build()
+        .to_redirect();
+
+    let mut output = [0; 1024];
+    let mut request = redirect
+        .as_new_call(RedirectAuthHeaders::Never)
+        .unwrap()
+        .unwrap()
+        .proceed();
+    let n = request.write(&mut output).unwrap();
+    assert_eq!(
+        output[..n].as_str(),
+        "GET / HTTP/1.1\r\nhost: b.test\r\n\r\n"
+    );
+
+    let Some(SendRequestResult::RecvResponse(mut response)) = request.proceed().unwrap() else {
+        panic!("expected response");
+    };
+    let input = b"HTTP/1.1 302 Found\r\nLocation: https://a.test/\r\nContent-Length: 0\r\n\r\n";
+    response.try_response(input, true).unwrap();
+    let Some(RecvResponseResult::Redirect(mut redirect)) = response.proceed() else {
+        panic!("expected redirect");
+    };
+
+    let mut request = redirect
+        .as_new_call(RedirectAuthHeaders::Never)
+        .unwrap()
+        .unwrap()
+        .proceed();
+    let n = request.write(&mut output).unwrap();
+    assert_eq!(
+        output[..n].as_str(),
+        "GET / HTTP/1.1\r\nhost: a.test\r\n\r\n"
+    );
 }
 
 #[test]

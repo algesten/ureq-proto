@@ -84,6 +84,9 @@ impl Call<Redirect> {
             RedirectAuthHeaders::SameHost => can_redirect_auth_header(request.uri(), &uri),
         };
 
+        // Like curl, an explicit `Host` header is only for the host it was set for.
+        let keep_host_header = is_same_host(request.uri(), &uri);
+
         // The redirect URI
         *request.uri_mut() = uri;
 
@@ -91,6 +94,9 @@ impl Call<Redirect> {
         let headers = request.headers_mut();
         if !keep_auth_header {
             headers.remove(header::AUTHORIZATION);
+        }
+        if !keep_host_header {
+            headers.remove(header::HOST);
         }
         headers.remove(header::COOKIE);
         headers.remove(header::CONTENT_LENGTH);
@@ -130,4 +136,11 @@ fn can_redirect_auth_header(prev: &Uri, next: &Uri) -> bool {
     let scheme_prev = prev.scheme();
     let scheme_next = next.scheme();
     host_prev == host_next && (scheme_prev == scheme_next || scheme_next == Some(&Scheme::HTTPS))
+}
+
+fn is_same_host(prev: &Uri, next: &Uri) -> bool {
+    match (prev.host(), next.host()) {
+        (Some(prev), Some(next)) => prev.eq_ignore_ascii_case(next),
+        (prev, next) => prev == next,
+    }
 }
