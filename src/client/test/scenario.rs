@@ -190,7 +190,9 @@ pub fn write_response(r: &Response<()>) -> Vec<u8> {
     .unwrap();
 
     for (k, v) in r.headers().iter() {
-        write!(&mut input, "{}: {}\r\n", k.as_str(), v.to_str().unwrap()).unwrap();
+        write!(&mut input, "{}: ", k.as_str()).unwrap();
+        input.extend_from_slice(v.as_bytes());
+        write!(&mut input, "\r\n").unwrap();
     }
 
     write!(&mut input, "\r\n").unwrap();
