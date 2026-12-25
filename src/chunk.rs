@@ -80,12 +80,23 @@ impl Dechunker {
         if i > SANITY_CHECK {
             return Err(Error::ChunkExpectedCrLf);
         }
-        let maybe_meta = src.iter().take(100).position(|c| *c == b';');
 
-        let len_end = maybe_meta.unwrap_or(SANITY_CHECK + 1).min(i);
-        let len_str = str::from_utf8(&src[..len_end])
-            .map_err(|_| Error::ChunkLenNotAscii)?
-            .trim();
+        let line = &src[..i];
+        let size = line.split(|c| *c == b';').next().unwrap_or(line);
+
+        // Whitespace is allowed before an extension. Without one it is tolerated.
+        let len_end = size
+            .iter()
+            .rposition(|c| !matches!(c, b' ' | b'\t'))
+            .map_or(0, |p| p + 1);
+        let len_str = str::from_utf8(&size[..len_end]).map_err(|_| Error::ChunkLenNotAscii)?;
+
+        // RFC 9112 section 7.1: chunk-size is 1*HEXDIG, while from_str_radix also takes
+        // a sign. A bare LF does not end the line, but another reader may think so and
+        // see other chunks than we do.
+        if line.contains(&b'\n') || !len_str.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err(Error::ChunkLenNotANumber);
+        }
 
         let len = usize::from_str_radix(len_str, 16).map_err(|_| Error::ChunkLenNotANumber)?;
 
@@ -210,6 +221,38 @@ mod test {
         assert_eq!(d.parse_input(b"9\r\nnot meta;\r\n", &mut b)?, (14, 9));
         assert_eq!(String::from_utf8_lossy(&b[..9]), "not meta;");
         Ok(())
+    }
+
+    #[test]
+    fn test_dechunk_size_padded() -> Result<(), Error> {
+        for line in ["5", "05", "5 ", "5\t", "5;a=b", "5 ;a=b", "5 \t; a"] {
+            let mut d = Dechunker::new();
+            let input = format!("{line}\r\n");
+            assert_eq!(d.parse_input(input.as_bytes(), &mut [])?, (input.len(), 0));
+            assert_eq!(d.left(), 5, "{line:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_dechunk_size_malformed() {
+        let lines = [
+            "", " ", ";a", "+5", "-5", "0x5", "5 5", " 5", "\t5", "\u{a0}5", "\n5", "5\n", "5;a\nb",
+        ];
+        for line in lines {
+            let mut d = Dechunker::new();
+            let result = d.parse_input(format!("{line}\r\n").as_bytes(), &mut []);
+            assert_eq!(result, Err(Error::ChunkLenNotANumber), "{line:?}");
+        }
+    }
+
+    /// A reader that ends the line at the bare LF sees the request inside of a chunk.
+    #[test]
+    fn test_dechunk_size_hidden_request() {
+        let mut d = Dechunker::new();
+        let input = b"2;\nxx\r\n24\r\n0\r\n\r\nGET /b HTTP/1.1\r\nhost: evil\r\n\r\n\r\n0\r\n\r\n";
+        let result = d.parse_input(input, &mut [0; 1024]);
+        assert_eq!(result, Err(Error::ChunkLenNotANumber));
     }
 
     #[test]
