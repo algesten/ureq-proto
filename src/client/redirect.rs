@@ -28,7 +28,8 @@ impl Call<Redirect> {
             None => return Err(Error::NoLocationHeader),
         };
 
-        let location = match header.to_str() {
+        // Not to_str(), which is only for ASCII.
+        let location = match std::str::from_utf8(header.as_bytes()) {
             Ok("") => return Ok(None),
             Ok(v) => v,
             Err(_) => {
