@@ -551,6 +551,62 @@ fn dont_keep_body_headers_when_method_changes() {
 }
 
 #[test]
+fn dont_keep_upload_digests_or_last_modified_on_see_other() {
+    let digest = "sha-256=:ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=:";
+    let scenario = Scenario::builder()
+        .put("https://a.test/file")
+        .header(
+            "digest",
+            "SHA-256=ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=",
+        )
+        .header("content-digest", digest)
+        .header("repr-digest", digest)
+        .header("last-modified", "Wed, 21 Oct 2015 07:28:00 GMT")
+        .send_body("abc", false)
+        .redirect(StatusCode::SEE_OTHER, "/receipt")
+        .build();
+
+    let mut call = scenario
+        .to_redirect()
+        .as_new_call(RedirectAuthHeaders::Never)
+        .unwrap()
+        .unwrap()
+        .proceed();
+
+    let mut o = [0; 1024];
+    let n = call.write(&mut o).unwrap();
+    assert_eq!(
+        o[..n].as_str(),
+        "GET /receipt HTTP/1.1\r\nhost: a.test\r\n\r\n"
+    );
+}
+
+#[test]
+fn dont_keep_partial_upload_range_or_trailer_on_see_other() {
+    let scenario = Scenario::builder()
+        .put("https://a.test/file")
+        .header("content-range", "bytes 0-2/9")
+        .header("trailer", "Content-Digest")
+        .send_body("abc", true)
+        .redirect(StatusCode::SEE_OTHER, "/receipt")
+        .build();
+
+    let mut call = scenario
+        .to_redirect()
+        .as_new_call(RedirectAuthHeaders::Never)
+        .unwrap()
+        .unwrap()
+        .proceed();
+
+    let mut o = [0; 1024];
+    let n = call.write(&mut o).unwrap();
+    assert_eq!(
+        o[..n].as_str(),
+        "GET /receipt HTTP/1.1\r\nhost: a.test\r\n\r\n"
+    );
+}
+
+#[test]
 fn keep_content_type_when_method_is_retained() {
     let scenario = Scenario::builder()
         .get("https://a.test/foo")
