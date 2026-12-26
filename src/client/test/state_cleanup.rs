@@ -119,6 +119,22 @@ fn http10_response_without_body_must_close() {
 }
 
 #[test]
+fn http10_transfer_encoding_prevents_keep_alive_even_for_head() {
+    let scenario = Scenario::builder()
+        .head("https://a.test")
+        .response(
+            Response::builder()
+                .version(Version::HTTP_10)
+                .header("connection", "keep-alive")
+                .header("transfer-encoding", "chunked")
+                .body(())
+                .unwrap(),
+        )
+        .build();
+    assert!(scenario.to_cleanup().must_close_connection());
+}
+
+#[test]
 fn amended_connection_close_must_close() {
     let scenario = Scenario::builder().get("https://a.test").build();
     let mut call = scenario.to_prepare();
