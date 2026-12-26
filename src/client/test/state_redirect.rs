@@ -216,95 +216,79 @@ fn last_location_header() {
 }
 
 #[test]
-fn change_redirect_methods() {
-    const METHOD_CHANGES: &[(StatusCode, &[(Method, Option<Method>)])] = &[
-        (
-            StatusCode::FOUND,
-            &[
-                (Method::GET, Some(Method::GET)),
-                (Method::HEAD, Some(Method::HEAD)),
-                (Method::POST, Some(Method::GET)),
-                (Method::PUT, Some(Method::GET)),
-                (Method::PATCH, Some(Method::GET)),
-                (Method::DELETE, Some(Method::GET)),
-                (Method::OPTIONS, Some(Method::GET)),
-                (Method::CONNECT, Some(Method::GET)),
-                (Method::TRACE, Some(Method::GET)),
-                (Method::QUERY, None),
-            ],
-        ),
-        (
-            StatusCode::MOVED_PERMANENTLY,
-            &[
-                (Method::GET, Some(Method::GET)),
-                (Method::HEAD, Some(Method::HEAD)),
-                (Method::POST, Some(Method::GET)),
-                (Method::PUT, Some(Method::GET)),
-                (Method::PATCH, Some(Method::GET)),
-                (Method::DELETE, Some(Method::GET)),
-                (Method::OPTIONS, Some(Method::GET)),
-                (Method::CONNECT, Some(Method::GET)),
-                (Method::TRACE, Some(Method::GET)),
-                (Method::QUERY, None),
-            ],
-        ),
-        (
-            StatusCode::TEMPORARY_REDIRECT,
-            &[
-                (Method::GET, Some(Method::GET)),
-                (Method::HEAD, Some(Method::HEAD)),
-                (Method::POST, None),
-                (Method::PUT, None),
-                (Method::PATCH, None),
-                (Method::DELETE, None),
-                (Method::OPTIONS, Some(Method::OPTIONS)),
-                (Method::CONNECT, Some(Method::CONNECT)),
-                (Method::TRACE, Some(Method::TRACE)),
-                (Method::QUERY, None),
-            ],
-        ),
-        (
-            StatusCode::PERMANENT_REDIRECT,
-            &[
-                (Method::GET, Some(Method::GET)),
-                (Method::HEAD, Some(Method::HEAD)),
-                (Method::POST, None),
-                (Method::PUT, None),
-                (Method::PATCH, None),
-                (Method::DELETE, None),
-                (Method::OPTIONS, Some(Method::OPTIONS)),
-                (Method::CONNECT, Some(Method::CONNECT)),
-                (Method::TRACE, Some(Method::TRACE)),
-                (Method::QUERY, None),
-            ],
-        ),
-        (StatusCode::SEE_OTHER, &[(Method::QUERY, Some(Method::GET))]),
+fn redirect_methods_and_body_headers() {
+    use Outcome::{Get, Keep, Stop};
+
+    enum Outcome {
+        Keep,
+        Get,
+        Stop,
+    }
+
+    // Like curl -L, a form POST becomes a GET without its body headers on
+    // 301/302/303. We also clear explicit body headers on a method change.
+    // Our client cannot replay uploads on 307/308. QUERY follows RFC 10008.
+    let statuses = [301, 302, 303, 307, 308];
+    let cases = [
+        (Method::GET, [Keep, Keep, Keep, Keep, Keep]),
+        (Method::HEAD, [Keep, Keep, Keep, Keep, Keep]),
+        (Method::POST, [Get, Get, Get, Stop, Stop]),
+        (Method::PUT, [Get, Get, Get, Stop, Stop]),
+        (Method::PATCH, [Get, Get, Get, Stop, Stop]),
+        (Method::DELETE, [Get, Get, Get, Stop, Stop]),
+        (Method::OPTIONS, [Get, Get, Get, Keep, Keep]),
+        (Method::CONNECT, [Get, Get, Get, Keep, Keep]),
+        (Method::TRACE, [Get, Get, Get, Keep, Keep]),
+        (Method::QUERY, [Stop, Stop, Get, Stop, Stop]),
     ];
 
-    for (status, methods) in METHOD_CHANGES {
-        for (method_from, method_to) in methods.iter() {
-            let scenario = Scenario::builder()
-                .method(method_from.clone(), "https://a.test")
-                .redirect(*status, "https://b.test")
-                .build();
-
-            let maybe_state = scenario
+    let form = "application/x-www-form-urlencoded";
+    for (method, outcomes) in cases {
+        for (code, outcome) in statuses.into_iter().zip(outcomes) {
+            let status = StatusCode::from_u16(code).unwrap();
+            let mut request = Scenario::builder()
+                .method(method.clone(), "https://a.test")
+                .header("content-type", form)
+                .header("accept", "text/plain");
+            let upload = matches!(
+                method,
+                Method::POST | Method::PUT | Method::PATCH | Method::QUERY
+            );
+            if upload {
+                request = request
+                    .header("expect", "100-continue")
+                    .send_body("a=b", true);
+            }
+            let next = request
+                .redirect(status, "https://b.test")
+                .build()
                 .to_redirect()
                 .as_new_call(RedirectAuthHeaders::Never)
                 .unwrap();
-            if let Some(state) = maybe_state {
-                let inner = state.inner();
-                let method = inner.request.method();
-                assert_eq!(
-                    method,
-                    method_to.clone().unwrap(),
-                    "{} {} -> {:?}",
-                    status,
-                    method_from,
-                    method_to
-                );
-            } else {
-                assert!(method_to.is_none());
+
+            let context = format!("{method} {code}");
+            let (expected_method, content_type) = match outcome {
+                Keep => (&method, Some(form)),
+                Get => (&Method::GET, None),
+                Stop => {
+                    assert!(next.is_none(), "{context}");
+                    continue;
+                }
+            };
+            let call = next.unwrap_or_else(|| panic!("{context} did not redirect"));
+            assert_eq!(call.method(), expected_method, "{context}");
+            let headers = call.proceed().headers_map().unwrap();
+            let actual = headers
+                .get(header::CONTENT_TYPE)
+                .map(|v| v.to_str().unwrap());
+            assert_eq!(actual, content_type, "{context}");
+            assert_eq!(headers[header::ACCEPT], "text/plain", "{context}");
+            for name in [
+                header::CONTENT_LENGTH,
+                header::TRANSFER_ENCODING,
+                header::EXPECT,
+            ] {
+                assert!(!headers.contains_key(&name), "{context} retained {name}");
             }
         }
     }
