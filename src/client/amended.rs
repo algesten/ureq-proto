@@ -39,7 +39,7 @@ pub(crate) struct AmendedRequest {
     basic_auth_at: Option<usize>,
 }
 
-pub(super) enum RequestHeader<'a> {
+pub(super) enum AmendedHeader<'a> {
     Field(&'a str, &'a HeaderValue),
     Basic(&'a Authority),
 }
@@ -165,20 +165,20 @@ impl AmendedRequest {
     }
 
     /// Iterate over all headers with the name casing used for transmission.
-    pub(super) fn all_headers(&self) -> impl Iterator<Item = RequestHeader<'_>> {
+    pub(super) fn all_headers(&self) -> impl Iterator<Item = AmendedHeader<'_>> {
         let split = self.basic_auth_at.unwrap_or(self.headers.len());
         let (before, after) = self.headers.split_at(split);
-        fn field((name, value): &(HeaderName, HeaderValue)) -> RequestHeader<'_> {
-            RequestHeader::Field(name.as_str(), value)
+        fn field((name, value): &(HeaderName, HeaderValue)) -> AmendedHeader<'_> {
+            AmendedHeader::Field(name.as_str(), value)
         }
         before
             .iter()
             .map(field)
-            .chain(self.basic_auth().map(RequestHeader::Basic))
+            .chain(self.basic_auth().map(AmendedHeader::Basic))
             .chain(after.iter().map(field))
             .chain(
                 self.original_headers()
-                    .map(|(k, v)| RequestHeader::Field(k, v)),
+                    .map(|(k, v)| AmendedHeader::Field(k, v)),
             )
     }
 

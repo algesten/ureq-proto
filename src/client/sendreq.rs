@@ -7,7 +7,7 @@ use http::uri::{Authority, Scheme};
 use http::{HeaderMap, HeaderValue, Method, Uri, Version, header};
 
 use crate::Error;
-use crate::client::amended::{AmendedRequest, RequestHeader};
+use crate::client::amended::{AmendedHeader, AmendedRequest};
 use crate::ext::{AuthorityExt, MethodExt, SchemeExt};
 use crate::util::Writer;
 
@@ -289,16 +289,16 @@ fn do_write_send_line(line: (&Method, impl fmt::Display, Version), w: &mut Write
 
 fn do_write_headers<'a, I>(headers: I, index: &mut usize, last_index: usize, w: &mut Writer)
 where
-    I: Iterator<Item = RequestHeader<'a>>,
+    I: Iterator<Item = AmendedHeader<'a>>,
 {
     for h in headers {
         let success = w.try_write(|w| {
             match h {
-                RequestHeader::Field(name, value) => {
+                AmendedHeader::Field(name, value) => {
                     write!(w, "{name}: ")?;
                     w.write_all(value.as_bytes())?;
                 }
-                RequestHeader::Basic(auth) => {
+                AmendedHeader::Basic(auth) => {
                     w.write_all(b"authorization: ")?;
                     write_basic_auth(auth, w)?;
                 }
