@@ -11,8 +11,9 @@ pub enum CloseReason {
     /// Server sent `connection: close`.
     ServerConnectionClose,
 
-    /// HTTP/1.0 response did not opt in to persistent connections.
-    /// See [RFC 9112 §9.3](https://www.rfc-editor.org/rfc/rfc9112#section-9.3).
+    /// HTTP/1.0 response lacks keep-alive or contains Transfer-Encoding.
+    /// See [RFC 9112 §6.1](https://www.rfc-editor.org/rfc/rfc9112#section-6.1) and
+    /// [RFC 9112 §9.3](https://www.rfc-editor.org/rfc/rfc9112#section-9.3).
     Http10DefaultClose,
 
     /// When doing expect-100 the server sent _some other response_.
@@ -51,7 +52,7 @@ impl CloseReason {
             CloseReason::UnreadRequestBody => "request body was not fully received",
             CloseReason::ClientConnectionClose => "client sent Connection: close",
             CloseReason::ServerConnectionClose => "server sent Connection: close",
-            CloseReason::Http10DefaultClose => "server sent HTTP/1.0 without keep-alive",
+            CloseReason::Http10DefaultClose => "HTTP/1.0 response prevents connection reuse",
             CloseReason::Not100Continue => "non-100 response before body",
             CloseReason::ProtocolSwitch => "protocol switched via 101",
             CloseReason::ConnectTunnel => "protocol switched via CONNECT",

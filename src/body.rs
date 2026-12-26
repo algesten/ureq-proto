@@ -347,24 +347,20 @@ impl BodyReader {
         force_recv: bool,
         headers: &HeaderMap,
     ) -> Result<Self, Error> {
-        let header_defined = Self::header_defined(http10, headers)?.unwrap_or(Self::CloseDelimited);
-
         // Is body mode being defined in headers?
-        let body_mode_defined = header_defined.body_mode() != BodyMode::CloseDelimited;
+        let header_defined = Self::header_defined(http10, headers)?;
 
         // Are we allowed to receive a body?
         let body_allowed = response_body_allowed(method, status_code);
 
-        if body_mode_defined && (body_allowed || force_recv) {
+        match header_defined {
             // Response contains a body header (even Content-Length: 0)
             // and expects a body or is forcing a body.
-            Ok(header_defined)
-        } else if !body_mode_defined && body_allowed {
+            Some(reader) if body_allowed || force_recv => Ok(reader),
             // Response has no body header but a body might follow.
             // Assume close-delimited body.
-            Ok(header_defined)
-        } else {
-            Ok(Self::NoBody)
+            None if body_allowed => Ok(Self::CloseDelimited),
+            _ => Ok(Self::NoBody),
         }
     }
 
@@ -383,7 +379,7 @@ impl BodyReader {
             if !http10 && final_coding_is_chunked(te) {
                 return Ok(Some(Self::Chunked(Dechunker::new())));
             }
-            return Ok(None);
+            return Ok(Some(Self::CloseDelimited));
         }
 
         if let Some(len) = content_length {
