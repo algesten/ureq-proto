@@ -152,8 +152,11 @@ impl Call<SendRequest> {
                     decode_userinfo(user, &mut creds);
                     creds.push(b':');
                     decode_userinfo(pass, &mut creds);
-                    let creds = BASE64_STANDARD.encode(creds);
-                    let auth = format!("Basic {}", creds);
+
+                    let len = base64::encoded_len(creds.len(), true).unwrap();
+                    let mut auth = String::with_capacity("Basic ".len() + len);
+                    auth.push_str("Basic ");
+                    BASE64_STANDARD.encode_string(&creds, &mut auth);
                     self.inner.request.set_header(header::AUTHORIZATION, auth)?;
                 }
             } else if !info.req_host_header {
