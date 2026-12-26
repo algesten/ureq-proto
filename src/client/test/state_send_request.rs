@@ -198,6 +198,35 @@ fn userinfo_is_percent_decoded() {
 }
 
 #[test]
+fn basic_auth_retries_the_entire_header() {
+    let password = "a%40".repeat(1024);
+    let uri = format!("https://user:{password}@q.test/a%2Fb?q=%26");
+    let request = Request::get(uri).body(()).unwrap();
+    let mut call = Call::new(request).unwrap().proceed();
+    let credentials = format!("user:{}", "a@".repeat(1024));
+    let value = format!("Basic {}", BASE64_STANDARD.encode(credentials));
+    assert_eq!(call.headers_map().unwrap()["authorization"], value);
+
+    let mut output = [0; 64];
+    let n = call.write(&mut output).unwrap();
+    assert_eq!(
+        &output[..n],
+        b"GET /a%2Fb?q=%26 HTTP/1.1\r\nhost: q.test\r\n"
+    );
+
+    let expected = format!("authorization: {value}\r\n\r\n");
+    let mut output = vec![0; expected.len()];
+    for size in [21, 22, 1024, expected.len() - 1] {
+        let err = call.write(&mut output[..size]).unwrap_err();
+        assert_eq!(err, Error::OutputOverflow);
+        assert!(!call.can_proceed());
+    }
+    assert_eq!(call.write(&mut output).unwrap(), expected.len());
+    assert_eq!(output, expected.as_bytes());
+    assert!(call.can_proceed());
+}
+
+#[test]
 fn absolute_form_does_not_apply_to_connect() {
     let request = Request::builder()
         .method(Method::CONNECT)

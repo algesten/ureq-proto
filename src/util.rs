@@ -53,6 +53,10 @@ impl<'a> Writer<'a> {
 
 impl<'a> io::Write for Writer<'a> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        // A streaming encoder can retry Ok(0) indefinitely when flushing.
+        if !buf.is_empty() && self.available() == 0 {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
         self.0.write(buf)
     }
 

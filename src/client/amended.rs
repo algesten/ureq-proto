@@ -1,6 +1,6 @@
 use std::{fmt, mem};
 
-use http::uri::Scheme;
+use http::uri::{Authority, Scheme};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Uri, Version, header};
 
 use crate::Error;
@@ -35,6 +35,13 @@ use crate::ext::{MethodExt, SchemeExt};
 pub(crate) struct AmendedRequest {
     request: Request<()>,
     headers: Vec<(HeaderName, HeaderValue)>,
+    // Position among the amendments, so the writer can generate the value lazily.
+    basic_auth_at: Option<usize>,
+}
+
+pub(super) enum RequestHeader<'a> {
+    Field(&'a str, &'a HeaderValue),
+    Basic(&'a Authority),
 }
 
 enum AllHeaders<N, R> {
@@ -71,6 +78,7 @@ impl AmendedRequest {
         AmendedRequest {
             request,
             headers: vec![],
+            basic_auth_at: None,
         }
     }
 
@@ -147,24 +155,45 @@ impl AmendedRequest {
             .chain(self.request.headers().iter())
     }
 
+    pub fn add_basic_auth(&mut self) {
+        self.basic_auth_at = Some(self.headers.len());
+    }
+
+    pub fn basic_auth(&self) -> Option<&Authority> {
+        self.basic_auth_at?;
+        self.uri().authority()
+    }
+
     /// Iterate over all headers with the name casing used for transmission.
-    pub fn all_headers(&self) -> impl Iterator<Item = (&str, &HeaderValue)> {
+    pub(super) fn all_headers(&self) -> impl Iterator<Item = RequestHeader<'_>> {
+        let split = self.basic_auth_at.unwrap_or(self.headers.len());
+        let (before, after) = self.headers.split_at(split);
+        fn field((name, value): &(HeaderName, HeaderValue)) -> RequestHeader<'_> {
+            RequestHeader::Field(name.as_str(), value)
+        }
+        before
+            .iter()
+            .map(field)
+            .chain(self.basic_auth().map(RequestHeader::Basic))
+            .chain(after.iter().map(field))
+            .chain(
+                self.original_headers()
+                    .map(|(k, v)| RequestHeader::Field(k, v)),
+            )
+    }
+
+    fn original_headers(&self) -> impl Iterator<Item = (&str, &HeaderValue)> {
+        let headers = self.request.headers();
         let Some(casing) = self.request.extensions().get::<HeaderCasing>() else {
-            return AllHeaders::Normal(self.headers().map(|(name, value)| (name.as_str(), value)));
+            return AllHeaders::Normal(headers.iter().map(|(name, value)| (name.as_str(), value)));
         };
-        AllHeaders::Raw(
-            self.headers
+        AllHeaders::Raw(headers.keys().flat_map(move |name| {
+            headers
+                .get_all(name)
                 .iter()
-                .map(|(name, value)| (name.as_str(), value))
-                .chain(self.request.headers().keys().flat_map(move |name| {
-                    self.request
-                        .headers()
-                        .get_all(name)
-                        .iter()
-                        .enumerate()
-                        .map(move |(index, value)| (casing.get(name, index), value))
-                })),
-        )
+                .enumerate()
+                .map(move |(index, value)| (casing.get(name, index), value))
+        }))
     }
 
     fn headers_get_all(&self, key: HeaderName) -> impl Iterator<Item = &HeaderValue> {
@@ -178,7 +207,7 @@ impl AmendedRequest {
     }
 
     pub fn headers_len(&self) -> usize {
-        self.headers().count()
+        self.headers().count() + usize::from(self.basic_auth_at.is_some())
     }
 
     #[cfg(test)]
