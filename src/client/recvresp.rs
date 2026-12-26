@@ -17,12 +17,12 @@ impl Call<RecvResponse> {
     ///   and proceed without reading the entire header. This is useful for broken servers that
     ///   don't send an entire \r\n at the end of the preamble.
     ///
-    /// Returns the number of input bytes consumed and an optional response.
+    /// The `(usize, Option<Response()>)` is `(input amount consumed, response`).
     ///
-    /// Notice that `try_response` can consume input even when it returns `None` for the
-    /// response. For example, the server may send a `100 Continue` that arrives after
-    /// the call has already left the `Await100` state. We discard this delayed
-    /// `100 Continue` before parsing the final response.
+    /// Notice that it's possible that we get an `input amount consumed` despite not returning
+    /// a `Some(Response)`. This can happen if the server returned a 100-continue, and due to
+    /// timing reasons we did not receive it while we were in the `Await100` call state. This
+    /// "spurios" 100 will be discarded before we parse the actual response.
     ///
     /// This applies to all interim responses (1xx except `101 Switching Protocols`).
     /// Skip the consumed bytes and call `try_response` again with the remaining input.
@@ -52,18 +52,17 @@ impl Call<RecvResponse> {
         let status = response.status();
 
         if status == StatusCode::CONTINUE {
-            // Clear the await flag for a delayed 100 Continue.
+            // Consume 100 Continue and clear the await flag for delayed 100-continue
             self.inner.await_100_continue = false;
-        }
-
-        if status.is_interim() {
             return Ok((input_used, None));
-        }
-
-        if status == StatusCode::SWITCHING_PROTOCOLS {
+        } else if status == StatusCode::SWITCHING_PROTOCOLS {
             // 101 is special: mark connection so it won't be returned to pool,
             // but return the response to the caller (don't consume it).
             self.inner.close_reason.push(CloseReason::ProtocolSwitch);
+            // Fall through to return the response
+        } else if status.is_interim() {
+            // Other 1xx (102 Processing, 103 Early Hints, etc.): consume and wait for final response
+            return Ok((input_used, None));
         }
 
         self.inner.status = Some(response.status());
