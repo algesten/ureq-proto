@@ -282,7 +282,7 @@ fn join(base: Uri, location: &str) -> Result<Uri, Error> {
 
     let invalid = || Error::BadLocationHeader(location.to_string());
     let reference = location.split('#').next().unwrap();
-    let reference: &str = &encode_location(reference);
+    let reference = encode_location(reference);
 
     // Network-path references inherit only the scheme.
     let absolute = if reference.starts_with("//") {
@@ -298,11 +298,21 @@ fn join(base: Uri, location: &str) -> Result<Uri, Error> {
             .filter(|uri| uri.scheme().is_some())
     };
 
+    // Only repair the path and query. Use http::Uri's parsed suffix to
+    // verify that escaping left the scheme and authority untouched.
+    if let (Some(uri), Cow::Owned(encoded)) = (&absolute, &reference) {
+        let target = uri.path_and_query().ok_or_else(invalid)?;
+        let prefix = encoded.strip_suffix(target.as_str()).unwrap_or(encoded);
+        if !location.starts_with(prefix) {
+            return Err(invalid());
+        }
+    }
+
     let (path, query) = match &absolute {
         Some(uri) => (uri.path(), uri.query()),
         None => reference
             .split_once('?')
-            .map_or((reference, None), |(p, q)| (p, Some(q))),
+            .map_or((reference.as_ref(), None), |(p, q)| (p, Some(q))),
     };
 
     // A colon in the first relative segment indicates an unsupported or malformed scheme.
@@ -342,11 +352,8 @@ fn encode_location(location: &str) -> Cow<'_, str> {
     }
 
     let mut encoded = String::with_capacity(location.len() + 2 * count);
-    let (prefix, target) = split_authority(location);
-    encoded.push_str(prefix);
-
     let mut in_query = false;
-    for b in target.bytes() {
+    for b in location.bytes() {
         if in_query && b == b' ' {
             encoded.push('+');
         } else if needs_escape(b) {
@@ -359,19 +366,6 @@ fn encode_location(location: &str) -> Cow<'_, str> {
         }
     }
     Cow::Owned(encoded)
-}
-
-// Leave the authority for http::Uri to validate. Escaping a space in a
-// bracketed host could turn an invalid address into an accepted one.
-fn split_authority(location: &str) -> (&str, &str) {
-    let Some((scheme, rest)) = location.split_once("//") else {
-        return ("", location);
-    };
-    if !scheme.is_empty() && (!scheme.ends_with(':') || scheme.contains(['/', '?'])) {
-        return ("", location);
-    }
-    let end = rest.find(['/', '?']).unwrap_or(rest.len());
-    location.split_at(scheme.len() + 2 + end)
 }
 
 fn join_path(base_path: &str, path: &str) -> String {
@@ -561,6 +555,8 @@ mod test {
             ("/café?q=ü", "https://a.test/caf%C3%A9?q=%C3%BC"),
             ("https://b.test/日本", "https://b.test/%E6%97%A5%E6%9C%AC"),
             ("//b.test/é", "https://b.test/%C3%A9"),
+            ("//[::1]/a b", "https://[::1]/a%20b"),
+            ("https://[::1]?q=a b", "https://[::1]/?q=a+b"),
             ("/a\"<b>`", "https://a.test/a%22%3Cb%3E%60"),
             // What is encoded already stays as it is.
             (
@@ -588,6 +584,7 @@ mod test {
             "https://b c.test/",
             "https://[2001: db8::1]/",
             "//[2001: db8::1]/a b",
+            "https://[2001: db8::1]",
         ] {
             assert_eq!(
                 join(base.clone(), bad).unwrap_err(),
