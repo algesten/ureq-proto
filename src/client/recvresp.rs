@@ -2,7 +2,7 @@ use http::{HeaderValue, Response, StatusCode, Version, header};
 
 use crate::Error;
 use crate::body::BodyReader;
-use crate::ext::HeaderIterExt;
+use crate::ext::{HeaderIterExt, StatusCodeExt};
 use crate::parser::{try_parse_partial_response, try_parse_response};
 use crate::util::log_data;
 
@@ -23,6 +23,9 @@ impl Call<RecvResponse> {
     /// a `Some(Response)`. This can happen if the server returned a 100-continue, and due to
     /// timing reasons we did not receive it while we were in the `Await100` call state. This
     /// "spurios" 100 will be discarded before we parse the actual response.
+    ///
+    /// This applies to all interim responses (1xx except `101 Switching Protocols`).
+    /// Skip the consumed bytes and call `try_response` again with the remaining input.
     pub fn try_response(
         &mut self,
         input: &[u8],
@@ -57,7 +60,7 @@ impl Call<RecvResponse> {
             // but return the response to the caller (don't consume it).
             self.inner.close_reason.push(CloseReason::ProtocolSwitch);
             // Fall through to return the response
-        } else if status.is_informational() {
+        } else if status.is_interim() {
             // Other 1xx (102 Processing, 103 Early Hints, etc.): consume and wait for final response
             return Ok((input_used, None));
         }
@@ -142,9 +145,9 @@ impl Call<RecvResponse> {
         log_data(&input[..input_used]);
 
         let http10 = response.version() == Version::HTTP_10;
-        let status = response.status().as_u16();
+        let status = response.status();
 
-        if status == StatusCode::CONTINUE {
+        if status.is_interim() {
             // RFC 9110 §15.2 allows header fields on 1xx; ignore them.
             return Ok(Some((input_used, response)));
         }
@@ -153,7 +156,7 @@ impl Call<RecvResponse> {
         let recv_body_mode = BodyReader::for_response(
             http10,
             self.inner.request.method(),
-            status,
+            status.as_u16(),
             force_recv,
             response.headers(),
         )?;

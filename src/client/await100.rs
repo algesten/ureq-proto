@@ -2,6 +2,7 @@ use http::StatusCode;
 
 use crate::Error;
 use crate::body::BodyWriter;
+use crate::ext::StatusCodeExt;
 use crate::parser::{try_parse_partial_response, try_parse_response};
 
 use super::state::Await100;
@@ -53,16 +54,14 @@ impl Call<Await100> {
             }
         };
 
-        if status == StatusCode::SWITCHING_PROTOCOLS {
+        if !status.is_interim() {
+            let reason = if status == StatusCode::SWITCHING_PROTOCOLS {
+                CloseReason::ProtocolSwitch
+            } else {
+                CloseReason::Not100Continue
+            };
             self.inner.await_100_continue = false;
-            self.inner.close_reason.push(CloseReason::ProtocolSwitch);
-            self.inner.state.writer = BodyWriter::new_none();
-            return Ok(0);
-        }
-
-        if !status.is_informational() {
-            self.inner.await_100_continue = false;
-            self.inner.close_reason.push(CloseReason::Not100Continue);
+            self.inner.close_reason.push(reason);
             self.inner.state.writer = BodyWriter::new_none();
             return Ok(0);
         }
