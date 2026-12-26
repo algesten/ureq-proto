@@ -13,6 +13,10 @@ impl Call<Prepare> {
     ///
     /// This initializes a new Call state machine in the Prepare state,
     /// setting up the necessary internal state based on the request properties.
+    ///
+    /// For methods other than CONNECT, URI credentials supply Basic authentication
+    /// unless an explicit Authorization header is present. The username and password
+    /// are percent-decoded once. Use `%2540` for the literal text `%40` and `%40` for `@`.
     pub fn new(request: Request<()>) -> Result<Self, Error> {
         let mut close_reason = ArrayVec::from_fn(|_| CloseReason::ClientConnectionClose);
 
