@@ -1,8 +1,8 @@
 use std::fmt;
 use std::io::Write;
 
-use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
+use base64::write::EncoderWriter;
 use http::uri::Scheme;
 use http::{HeaderMap, HeaderValue, Method, Uri, Version, header};
 
@@ -144,8 +144,7 @@ impl Call<SendRequest> {
                 if auth.userinfo().is_some() && !info.req_auth_header {
                     let user = auth.username().unwrap_or_default();
                     let pass = auth.password().unwrap_or_default();
-                    let creds = BASE64_STANDARD.encode(format!("{}:{}", user, pass));
-                    let auth = format!("Basic {}", creds);
+                    let auth = basic_auth(user, pass);
                     self.inner.request.set_header(header::AUTHORIZATION, auth)?;
                 }
             } else if !info.req_host_header {
@@ -186,6 +185,41 @@ fn maybe_with_port(host: &str, uri: &Uri) -> Result<HeaderValue, Error> {
 
     // Fall back on no port (without allocating).
     from_str(host)
+}
+
+// Credentials are converted into another representation for Basic auth.
+// Decode URI escapes before Base64 encoding. The path and query keep their escapes.
+fn basic_auth(user: &str, pass: &str) -> Vec<u8> {
+    let creds = decode_userinfo(user)
+        .chain(std::iter::once(b':'))
+        .chain(decode_userinfo(pass));
+    let len = base64::encoded_len(creds.clone().count(), true).unwrap();
+    let mut auth = Vec::with_capacity(b"Basic ".len() + len);
+    auth.extend_from_slice(b"Basic ");
+
+    let mut encoder = EncoderWriter::new(auth, &BASE64_STANDARD);
+    for byte in creds {
+        encoder.write_all(&[byte]).unwrap();
+    }
+    encoder.finish().unwrap()
+}
+
+// Keep literal plus signs and malformed escapes intact.
+fn decode_userinfo(input: &str) -> impl Iterator<Item = u8> + Clone + '_ {
+    let mut bytes = input.as_bytes();
+    std::iter::from_fn(move || {
+        let (&first, rest) = bytes.split_first()?;
+        bytes = rest;
+        if let (b'%', &[hi, lo, ..]) = (first, rest) {
+            let hi = char::from(hi).to_digit(16);
+            let lo = char::from(lo).to_digit(16);
+            if let (Some(hi), Some(lo)) = (hi, lo) {
+                bytes = &rest[2..];
+                return Some((hi * 16 + lo) as u8);
+            }
+        }
+        Some(first)
+    })
 }
 
 fn try_write_prelude(
