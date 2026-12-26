@@ -39,8 +39,8 @@ pub(crate) struct AmendedRequest {
     basic_auth_at: Option<usize>,
 }
 
-pub(crate) enum AmendedHeader<'a> {
-    Field(&'a str, &'a HeaderValue),
+pub(crate) enum AmendedHeaderValue<'a> {
+    Value(&'a HeaderValue),
     Basic(&'a Authority),
 }
 
@@ -165,35 +165,37 @@ impl AmendedRequest {
     }
 
     /// Iterate over all headers with the name casing used for transmission.
-    pub fn all_headers(&self) -> impl Iterator<Item = AmendedHeader<'_>> {
-        let split = self.basic_auth_at.unwrap_or(self.headers.len());
-        let (before, after) = self.headers.split_at(split);
-        fn field((name, value): &(HeaderName, HeaderValue)) -> AmendedHeader<'_> {
-            AmendedHeader::Field(name.as_str(), value)
-        }
-        before
-            .iter()
-            .map(field)
-            .chain(self.basic_auth().map(AmendedHeader::Basic))
-            .chain(after.iter().map(field))
-            .chain(
-                self.original_headers()
-                    .map(|(k, v)| AmendedHeader::Field(k, v)),
-            )
+    pub fn all_headers(&self) -> impl Iterator<Item = (&str, AmendedHeaderValue<'_>)> {
+        let mut fields = self.stored_headers();
+        (0..).map_while(move |index| {
+            if self.basic_auth_at == Some(index) {
+                return Some((
+                    "authorization",
+                    AmendedHeaderValue::Basic(self.basic_auth()?),
+                ));
+            }
+            let (name, value) = fields.next()?;
+            Some((name, AmendedHeaderValue::Value(value)))
+        })
     }
 
-    fn original_headers(&self) -> impl Iterator<Item = (&str, &HeaderValue)> {
-        let headers = self.request.headers();
+    fn stored_headers(&self) -> impl Iterator<Item = (&str, &HeaderValue)> {
         let Some(casing) = self.request.extensions().get::<HeaderCasing>() else {
-            return AllHeaders::Normal(headers.iter().map(|(name, value)| (name.as_str(), value)));
+            return AllHeaders::Normal(self.headers().map(|(name, value)| (name.as_str(), value)));
         };
-        AllHeaders::Raw(headers.keys().flat_map(move |name| {
-            headers
-                .get_all(name)
+        AllHeaders::Raw(
+            self.headers
                 .iter()
-                .enumerate()
-                .map(move |(index, value)| (casing.get(name, index), value))
-        }))
+                .map(|(name, value)| (name.as_str(), value))
+                .chain(self.request.headers().keys().flat_map(move |name| {
+                    self.request
+                        .headers()
+                        .get_all(name)
+                        .iter()
+                        .enumerate()
+                        .map(move |(index, value)| (casing.get(name, index), value))
+                })),
+        )
     }
 
     fn headers_get_all(&self, key: HeaderName) -> impl Iterator<Item = &HeaderValue> {
