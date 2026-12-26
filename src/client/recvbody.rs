@@ -9,9 +9,7 @@ impl Call<RecvBody> {
     ///
     /// Depending on response headers, we can be in `transfer-encoding: chunked` or not. If we are,
     /// there will be less `output` bytes than `input`.
-    ///
-    /// Only a final `chunked` transfer coding is decoded. For example, with
-    /// `Transfer-Encoding: gzip, chunked` the output is still gzip-compressed.
+    /// Only a final `chunked` coding is decoded. Earlier transfer codings pass through unchanged.
     ///
     /// The result `(usize, usize)` is `(input consumed, output buffer used)`.
     ///

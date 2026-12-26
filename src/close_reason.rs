@@ -12,8 +12,7 @@ pub enum CloseReason {
     ServerConnectionClose,
 
     /// HTTP/1.0 response lacks keep-alive or contains Transfer-Encoding.
-    /// See [RFC 9112 §6.1](https://www.rfc-editor.org/rfc/rfc9112#section-6.1) and
-    /// [RFC 9112 §9.3](https://www.rfc-editor.org/rfc/rfc9112#section-9.3).
+    /// See [RFC 9112 §9.3](https://www.rfc-editor.org/rfc/rfc9112#section-9.3).
     Http10DefaultClose,
 
     /// When doing expect-100 the server sent _some other response_.

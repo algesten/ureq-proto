@@ -347,20 +347,25 @@ impl BodyReader {
         force_recv: bool,
         headers: &HeaderMap,
     ) -> Result<Self, Error> {
-        // Is body mode being defined in headers?
         let header_defined = Self::header_defined(http10, headers)?;
+
+        // Is body mode being defined in headers?
+        let body_mode_defined = header_defined.is_some();
+        let header_defined = header_defined.unwrap_or(Self::CloseDelimited);
 
         // Are we allowed to receive a body?
         let body_allowed = response_body_allowed(method, status_code);
 
-        match header_defined {
+        if body_mode_defined && (body_allowed || force_recv) {
             // Response contains a body header (even Content-Length: 0)
             // and expects a body or is forcing a body.
-            Some(reader) if body_allowed || force_recv => Ok(reader),
+            Ok(header_defined)
+        } else if !body_mode_defined && body_allowed {
             // Response has no body header but a body might follow.
             // Assume close-delimited body.
-            None if body_allowed => Ok(Self::CloseDelimited),
-            _ => Ok(Self::NoBody),
+            Ok(header_defined)
+        } else {
+            Ok(Self::NoBody)
         }
     }
 
@@ -923,37 +928,45 @@ mod transfer_encoding_tests {
         headers
     }
 
-    /// Transfer-Encoding overrides Content-Length. Only a final chunked
-    /// coding delimits the response without closing the connection.
+    /// Responses we receive are decoded leniently: any list ending in chunked is
+    /// read as chunked.
     #[cfg(feature = "client")]
     #[test]
-    fn response_reader_detects_final_chunked_in_lists_and_repeated_headers() {
-        use BodyMode::{Chunked, CloseDelimited};
-
-        for (values, mode) in [
-            (&["gzip, chunked"][..], Chunked),
-            (&["gzip", " ChUnKeD "], Chunked),
-            (&["custom; p=\"a,b\", chunked, ", ""], Chunked),
-            (&["chunked, gzip"], CloseDelimited),
-            (&["chunked", "gzip"], CloseDelimited),
-            (&["gzip"], CloseDelimited),
-            (&["", " , "], CloseDelimited),
+    fn response_reader_detects_chunked_in_lists_and_repeated_headers() {
+        for values in [
+            &["gzip, chunked"][..],
+            &["gzip", " ChUnKeD "],
+            &["custom; p=\"a,b\", chunked, ", ""],
         ] {
-            let mut headers = transfer_encoding(values);
-            headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("5"));
-            let reader =
-                BodyReader::for_response(false, &Method::GET, 200, false, &headers).unwrap();
-            assert_eq!(reader.body_mode(), mode, "{values:?}");
+            let headers = transfer_encoding(values);
+            assert_eq!(
+                BodyReader::for_response(false, &Method::GET, 200, false, &headers)
+                    .unwrap()
+                    .body_mode(),
+                BodyMode::Chunked
+            );
         }
     }
 
     #[cfg(feature = "client")]
     #[test]
-    fn http10_transfer_encoding_overrides_content_length() {
-        let mut headers = transfer_encoding(&["chunked"]);
-        headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("5"));
-        let reader = BodyReader::for_response(true, &Method::GET, 200, false, &headers).unwrap();
-        assert_eq!(reader.body_mode(), BodyMode::CloseDelimited);
+    fn response_transfer_encoding_overrides_content_length() {
+        use BodyMode::{Chunked, CloseDelimited};
+
+        for (http10, values, mode) in [
+            (false, &["gzip, chunked"][..], Chunked),
+            (false, &["chunked, gzip"], CloseDelimited),
+            (false, &["chunked", "gzip"], CloseDelimited),
+            (false, &["gzip"], CloseDelimited),
+            (false, &["", " , "], CloseDelimited),
+            (true, &["chunked"], CloseDelimited),
+        ] {
+            let mut headers = transfer_encoding(values);
+            headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("5"));
+            let reader =
+                BodyReader::for_response(http10, &Method::GET, 200, false, &headers).unwrap();
+            assert_eq!(reader.body_mode(), mode, "{values:?}");
+        }
     }
 
     /// Requests we receive are framed strictly: chunked must be the only

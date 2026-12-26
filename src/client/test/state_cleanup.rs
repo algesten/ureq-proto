@@ -120,22 +120,17 @@ fn http10_response_without_body_must_close() {
 
 #[test]
 fn http10_transfer_encoding_prevents_keep_alive_even_for_head() {
-    let scenario = Scenario::builder()
-        .head("https://a.test")
-        .response(
-            Response::builder()
-                .version(Version::HTTP_10)
-                .header("connection", "keep-alive")
-                .header("transfer-encoding", "chunked")
-                .body(())
-                .unwrap(),
-        )
-        .build();
-    let call = scenario.to_cleanup();
+    let scenario = Scenario::builder().head("https://a.test").build();
+    let mut call = scenario.to_recv_response();
+    let input = b"HTTP/1.0 200 OK\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n";
+    call.try_response(input, false).unwrap();
+    let Some(crate::client::RecvResponseResult::Cleanup(call)) = call.proceed() else {
+        panic!("expected cleanup");
+    };
     assert!(call.must_close_connection());
-    assert_ne!(
+    assert_eq!(
         call.close_reason(),
-        Some("server sent HTTP/1.0 without keep-alive")
+        Some("HTTP/1.0 response prevents connection reuse")
     );
 }
 
