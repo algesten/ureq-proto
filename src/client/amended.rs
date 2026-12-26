@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::{fmt, mem};
 
 use http::uri::Scheme;
@@ -280,8 +281,8 @@ fn join(base: Uri, location: &str) -> Result<Uri, Error> {
     }
 
     let invalid = || Error::BadLocationHeader(location.to_string());
-    let reference = encode_location(location.split('#').next().unwrap());
-    let reference = reference.as_str();
+    let reference = location.split('#').next().unwrap();
+    let reference: &str = &encode_location(reference);
 
     // Network-path references inherit only the scheme.
     let absolute = if reference.starts_with("//") {
@@ -330,30 +331,31 @@ fn join(base: Uri, location: &str) -> Result<Uri, Error> {
     Uri::from_parts(parts).map_err(|_| invalid())
 }
 
-/// Encodes the characters that servers put in a location as they are, but that
-/// are not allowed in a URI.
-///
-/// Like curl, a space is `%20` in the path and `+` in the query.
-fn encode_location(location: &str) -> String {
-    let mut encoded = String::with_capacity(location.len());
-    let mut in_query = false;
-
-    for c in location.chars() {
-        match c {
-            ' ' if in_query => encoded.push('+'),
-            ' ' | '"' | '<' | '>' | '`' | '\u{80}'.. => {
-                for b in c.encode_utf8(&mut [0; 4]).bytes() {
-                    encoded.push_str(&format!("%{b:02X}"));
-                }
-            }
-            _ => {
-                in_query |= c == '?';
-                encoded.push(c);
-            }
-        }
+// Like curl, escape raw bytes and distinguish path spaces from query spaces.
+// Also escape punctuation that http::Uri rejects. Leave existing escapes alone.
+fn encode_location(location: &str) -> Cow<'_, str> {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let needs_escape = |b: u8| matches!(b, b' ' | b'"' | b'<' | b'>' | b'`' | 0x80..);
+    let count = location.bytes().filter(|&b| needs_escape(b)).count();
+    if count == 0 {
+        return Cow::Borrowed(location);
     }
 
-    encoded
+    let mut encoded = String::with_capacity(location.len() + 2 * count);
+    let mut in_query = false;
+    for b in location.bytes() {
+        if in_query && b == b' ' {
+            encoded.push('+');
+        } else if needs_escape(b) {
+            encoded.push('%');
+            encoded.push(HEX[(b >> 4) as usize] as char);
+            encoded.push(HEX[(b & 15) as usize] as char);
+        } else {
+            in_query |= b == b'?';
+            encoded.push(b as char);
+        }
+    }
+    Cow::Owned(encoded)
 }
 
 fn join_path(base_path: &str, path: &str) -> String {
@@ -529,6 +531,12 @@ mod test {
     }
 
     #[test]
+    fn already_encoded_location_is_borrowed() {
+        let location = "/My%20caf%C3%A9?q=a+b";
+        assert!(matches!(encode_location(location), Cow::Borrowed(_)));
+    }
+
+    #[test]
     fn join_encodes_location() {
         let base: Uri = "https://a.test/start".parse().unwrap();
         for (location, expected) in [
@@ -543,6 +551,7 @@ mod test {
                 "/My%20caf%C3%A9?q=a+b",
                 "https://a.test/My%20caf%C3%A9?q=a+b",
             ),
+            ("/a b?q=a+b c#ignored", "https://a.test/a%20b?q=a+b+c"),
             ("/start# é", "https://a.test/start"),
         ] {
             assert_eq!(

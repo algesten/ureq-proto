@@ -9,6 +9,11 @@ use super::{Call, RedirectAuthHeaders};
 
 impl Call<Redirect> {
     /// Construct a new `Call` by following the redirect.
+    /// For compatibility with servers that send unescaped UTF-8, the client
+    /// percent-encodes its bytes and preserves existing escapes. Like curl,
+    /// it sends path spaces as `%20` and query spaces as `+`.
+    /// Invalid UTF-8 returns [`Error::BadLocationHeader`].
+    ///
     /// An empty `Location` returns `None` because there is no target to follow.
     ///
     /// * For 307/308, POST, PUT, PATCH, and QUERY return `None` because replaying
