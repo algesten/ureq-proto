@@ -311,6 +311,18 @@ pub(crate) struct Inner {
 }
 
 impl Inner {
+    // HTTP/1.0 with Transfer-Encoding must close even on interim responses
+    // and HEAD (RFC 9112 section 6.1). Record this at most once per call.
+    fn check_http10_framing(&mut self, response: &http::Response<()>) {
+        if response.version() != http::Version::HTTP_10 || !self.close_reason.is_empty() {
+            return;
+        }
+        let headers = response.headers();
+        if headers.contains_key(http::header::TRANSFER_ENCODING) {
+            self.close_reason.push(CloseReason::Http10DefaultClose);
+        }
+    }
+
     fn is_redirect(&self) -> bool {
         match self.status {
             // 304 is a redirect code, but it has no location header and

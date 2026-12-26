@@ -34,6 +34,7 @@ impl Call<Await100> {
         let result =
             try_parse_response::<MAX_AWAIT_100_RESPONSE_HEADERS>(input).and_then(|response| {
                 if let Some((used, response)) = response {
+                    self.inner.check_http10_framing(&response);
                     return Ok(Some((used, response.status())));
                 }
 

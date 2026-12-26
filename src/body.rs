@@ -5,8 +5,6 @@ use http::{HeaderMap, HeaderName, HeaderValue, Method, header};
 
 use crate::Error;
 use crate::chunk::Dechunker;
-#[cfg(feature = "client")]
-use crate::ext::HeaderIterExt;
 use crate::util::{Writer, log_data};
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -349,10 +347,11 @@ impl BodyReader {
         force_recv: bool,
         headers: &HeaderMap,
     ) -> Result<Self, Error> {
-        let header_defined = Self::header_defined(http10, headers)?.unwrap_or(Self::CloseDelimited);
+        let header_defined = Self::header_defined(http10, headers)?;
 
         // Is body mode being defined in headers?
-        let body_mode_defined = header_defined.body_mode() != BodyMode::CloseDelimited;
+        let body_mode_defined = header_defined.is_some();
+        let header_defined = header_defined.unwrap_or(Self::CloseDelimited);
 
         // Are we allowed to receive a body?
         let body_allowed = response_body_allowed(method, status_code);
@@ -374,14 +373,18 @@ impl BodyReader {
     fn header_defined(http10: bool, headers: &HeaderMap) -> Result<Option<Self>, Error> {
         let content_length = parse_content_length(headers.get_all(header::CONTENT_LENGTH).iter())?;
 
-        let chunked = headers.iter().has(header::TRANSFER_ENCODING, "chunked");
-
-        if chunked && !http10 {
+        let te = headers.get_all(header::TRANSFER_ENCODING);
+        if te.iter().next().is_some() {
             // https://datatracker.ietf.org/doc/html/rfc2616#section-4.4
             // Messages MUST NOT include both a Content-Length header field and a
             // non-identity transfer-coding. If the message does include a non-
             // identity transfer-coding, the Content-Length MUST be ignored.
-            return Ok(Some(Self::Chunked(Dechunker::new())));
+
+            // Only a final chunked coding frames the body (RFC 9112 section 6.3).
+            if !http10 && final_coding_is_chunked(te) {
+                return Ok(Some(Self::Chunked(Dechunker::new())));
+            }
+            return Ok(Some(Self::CloseDelimited));
         }
 
         if let Some(len) = content_length {
@@ -600,6 +603,15 @@ pub(crate) fn parse_content_length_value(value: &[u8]) -> Result<u64, Error> {
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
         .ok_or(Error::BadContentLengthHeader)
+}
+
+#[cfg(feature = "client")]
+fn final_coding_is_chunked(te: header::GetAll<'_, HeaderValue>) -> bool {
+    te.iter()
+        .flat_map(|v| v.as_bytes().split(|&b| b == b','))
+        .map(trim_ows)
+        .rfind(|v| !v.is_empty())
+        .is_some_and(|v| v.eq_ignore_ascii_case(b"chunked"))
 }
 
 /// Strip optional whitespace (SP / HTAB) from both ends.
@@ -916,15 +928,15 @@ mod transfer_encoding_tests {
         headers
     }
 
-    /// Responses we receive are decoded leniently: any list naming chunked is
+    /// Responses we receive are decoded leniently: any list ending in chunked is
     /// read as chunked.
     #[cfg(feature = "client")]
     #[test]
     fn response_reader_detects_chunked_in_lists_and_repeated_headers() {
         for values in [
             &["gzip, chunked"][..],
-            &["chunked, gzip"],
             &["gzip", " ChUnKeD "],
+            &["custom; p=\"a,b\", chunked, ", ""],
         ] {
             let headers = transfer_encoding(values);
             assert_eq!(
@@ -933,6 +945,27 @@ mod transfer_encoding_tests {
                     .body_mode(),
                 BodyMode::Chunked
             );
+        }
+    }
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn response_transfer_encoding_overrides_content_length() {
+        use BodyMode::{Chunked, CloseDelimited};
+
+        for (http10, values, mode) in [
+            (false, &["gzip, chunked"][..], Chunked),
+            (false, &["chunked, gzip"], CloseDelimited),
+            (false, &["chunked", "gzip"], CloseDelimited),
+            (false, &["gzip"], CloseDelimited),
+            (false, &["", " , "], CloseDelimited),
+            (true, &["chunked"], CloseDelimited),
+        ] {
+            let mut headers = transfer_encoding(values);
+            headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("5"));
+            let reader =
+                BodyReader::for_response(http10, &Method::GET, 200, false, &headers).unwrap();
+            assert_eq!(reader.body_mode(), mode, "{values:?}");
         }
     }
 

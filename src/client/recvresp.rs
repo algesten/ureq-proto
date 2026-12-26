@@ -144,6 +144,7 @@ impl Call<RecvResponse> {
 
         log_data(&input[..input_used]);
 
+        self.inner.check_http10_framing(&response);
         let http10 = response.version() == Version::HTTP_10;
         let status = response.status();
 
