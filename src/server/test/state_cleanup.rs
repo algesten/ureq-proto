@@ -1,6 +1,8 @@
 use http::{Request, Response, Version};
 
 use crate::CloseReason;
+use crate::server::state::Cleanup;
+use crate::server::{RecvRequestResult, Reply, SendResponseResult};
 
 use super::scenario::Scenario;
 
@@ -256,4 +258,87 @@ fn http10_with_keep_alive_capitalized() {
     let reply = scenario.to_cleanup();
 
     assert!(!reply.must_close_connection());
+}
+
+#[test]
+fn reuse_connection_after_forced_head_body() {
+    let input = b"HEAD /path HTTP/1.1\r\nhost: example.com\r\ncontent-length: 5\r\n\r\nhello";
+
+    let mut reply = Reply::new().unwrap();
+    reply.force_recv_body();
+    let (input_used, _) = reply.try_request(input).unwrap();
+
+    let Some(RecvRequestResult::RecvBody(mut reply)) = reply.proceed() else {
+        panic!("Expected RecvBody state");
+    };
+    let mut output = [0; 16];
+    assert_eq!(
+        reply.read(&input[input_used..], &mut output).unwrap(),
+        (5, 5)
+    );
+
+    // The body was read, so there is no reason to close.
+    let reply = reply.proceed().unwrap();
+    assert!(reply.inner().close_reason.is_empty());
+}
+
+#[test]
+fn close_due_to_body_ignored_by_method() {
+    const BODY: &str = "GET /b HTTP/1.1\r\nhost: evil\r\n\r\n";
+    assert_eq!(BODY.len(), 31);
+
+    for target in ["HEAD /a", "CONNECT a:443"] {
+        for header in [
+            "content-length: 31",
+            "content-length: 031, 31",
+            "transfer-encoding: chunked",
+        ] {
+            let input = format!("{target} HTTP/1.1\r\nhost: a\r\n{header}\r\n\r\n{BODY}");
+            let reply = cleanup_after(&input);
+
+            // The body is still on the connection and must not be read as a request.
+            assert!(reply.must_close_connection(), "{target} {header}");
+            assert_eq!(
+                reply.inner().close_reason.first(),
+                Some(&CloseReason::UnreadRequestBody)
+            );
+        }
+    }
+}
+
+#[test]
+fn reuse_connection_after_method_without_body() {
+    for target in ["HEAD /a", "CONNECT a:443"] {
+        for header in ["", "content-length: 0\r\n", "content-length: 00, 0\r\n"] {
+            let input = format!("{target} HTTP/1.1\r\nhost: a\r\n{header}\r\n");
+            let reply = cleanup_after(&input);
+
+            assert!(!reply.must_close_connection(), "{target} {header}");
+        }
+    }
+}
+
+/// Answers one request without touching its body.
+fn cleanup_after(input: &str) -> Reply<Cleanup> {
+    let mut reply = Reply::new().unwrap();
+    let (_, request) = reply.try_request(input.as_bytes()).unwrap();
+    assert!(request.is_some());
+
+    let Some(RecvRequestResult::ProvideResponse(reply)) = reply.proceed() else {
+        panic!("Expected ProvideResponse state");
+    };
+
+    // Not a 2xx, because that turns a CONNECT into a tunnel.
+    let response = Response::builder()
+        .status(404)
+        .header("content-length", "0")
+        .body(())
+        .unwrap();
+    let mut reply = reply.provide(response).unwrap();
+    reply.write(&mut [0; 1024]).unwrap();
+
+    let SendResponseResult::Cleanup(reply) = reply.proceed() else {
+        panic!("Expected Cleanup state");
+    };
+    reply
 }
