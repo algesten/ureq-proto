@@ -122,9 +122,9 @@ pub(crate) trait HeaderIterExt {
 impl<'a, I: Iterator<Item = (&'a HeaderName, &'a HeaderValue)>> HeaderIterExt for I {
     fn has(self, key: HeaderName, token: &str) -> bool {
         self.filter(|(name, _)| **name == key)
-            .filter_map(|(_, value)| value.to_str().ok())
-            .flat_map(|value| value.split(','))
-            .any(|element| compare_lowercase_ascii(element.trim(), token))
+            .flat_map(|(_, value)| value.as_bytes().split(|&b| b == b','))
+            .filter_map(|element| std::str::from_utf8(element).ok())
+            .any(|element| compare_lowercase_ascii(element.trim_ascii(), token))
     }
 
     fn has_expect_100(self) -> bool {
@@ -213,6 +213,12 @@ mod test {
         let h = headers(&[("connection", "close,Upgrade")]);
         assert!(h.iter().has(header::CONNECTION, "close"));
         assert!(h.iter().has(header::CONNECTION, "upgrade"));
+
+        let mut h = HeaderMap::new();
+        let value = HeaderValue::from_bytes(b"Close, \xe9, \xc2\xa0keep-alive").unwrap();
+        h.insert(header::CONNECTION, value);
+        assert!(h.iter().has(header::CONNECTION, "close"));
+        assert!(!h.iter().has(header::CONNECTION, "keep-alive"));
     }
 
     #[test]
