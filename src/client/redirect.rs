@@ -9,6 +9,11 @@ use super::{Call, RedirectAuthHeaders};
 
 impl Call<Redirect> {
     /// Construct a new `Call` by following the redirect.
+    /// For compatibility with servers that send unescaped UTF-8, the client
+    /// percent-encodes its bytes and preserves existing escapes. Like curl,
+    /// it sends path spaces as `%20` and query spaces as `+`.
+    /// Invalid UTF-8 returns [`Error::BadLocationHeader`].
+    ///
     /// An empty `Location` returns `None` because there is no target to follow.
     ///
     /// * For 307/308, POST, PUT, PATCH, and QUERY return `None` because replaying
@@ -28,13 +33,14 @@ impl Call<Redirect> {
             None => return Err(Error::NoLocationHeader),
         };
 
-        let location = match header.to_str() {
+        // HeaderValue::to_str only accepts ASCII. Borrow UTF-8 without copying.
+        let bytes = header.as_bytes();
+        let location = match std::str::from_utf8(bytes) {
             Ok("") => return Ok(None),
             Ok(v) => v,
             Err(_) => {
-                return Err(Error::BadLocationHeader(
-                    String::from_utf8_lossy(header.as_bytes()).to_string(),
-                ));
+                let value = String::from_utf8_lossy(bytes).into_owned();
+                return Err(Error::BadLocationHeader(value));
             }
         };
 

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::{fmt, mem};
 
 use http::uri::Scheme;
@@ -281,6 +282,7 @@ fn join(base: Uri, location: &str) -> Result<Uri, Error> {
 
     let invalid = || Error::BadLocationHeader(location.to_string());
     let reference = location.split('#').next().unwrap();
+    let reference = encode_location(reference);
 
     // Network-path references inherit only the scheme.
     let absolute = if reference.starts_with("//") {
@@ -296,11 +298,21 @@ fn join(base: Uri, location: &str) -> Result<Uri, Error> {
             .filter(|uri| uri.scheme().is_some())
     };
 
+    // Only repair the path and query. Use http::Uri's parsed suffix to
+    // verify that escaping left the scheme and authority untouched.
+    if let (Some(uri), Cow::Owned(encoded)) = (&absolute, &reference) {
+        let target = uri.path_and_query().ok_or_else(invalid)?;
+        let prefix = encoded.strip_suffix(target.as_str()).unwrap_or(encoded);
+        if !location.starts_with(prefix) {
+            return Err(invalid());
+        }
+    }
+
     let (path, query) = match &absolute {
         Some(uri) => (uri.path(), uri.query()),
         None => reference
             .split_once('?')
-            .map_or((reference, None), |(p, q)| (p, Some(q))),
+            .map_or((reference.as_ref(), None), |(p, q)| (p, Some(q))),
     };
 
     // A colon in the first relative segment indicates an unsupported or malformed scheme.
@@ -327,6 +339,33 @@ fn join(base: Uri, location: &str) -> Result<Uri, Error> {
     let mut parts = absolute.unwrap_or(base).into_parts();
     parts.path_and_query = Some(target.parse().map_err(|_| invalid())?);
     Uri::from_parts(parts).map_err(|_| invalid())
+}
+
+// Like curl, escape raw bytes and distinguish path spaces from query spaces.
+// Also escape punctuation that http::Uri rejects. Leave existing escapes alone.
+fn encode_location(location: &str) -> Cow<'_, str> {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let needs_escape = |b: u8| matches!(b, b' ' | b'"' | b'<' | b'>' | b'`' | 0x80..);
+    let count = location.bytes().filter(|&b| needs_escape(b)).count();
+    if count == 0 {
+        return Cow::Borrowed(location);
+    }
+
+    let mut encoded = String::with_capacity(location.len() + 2 * count);
+    let mut in_query = false;
+    for b in location.bytes() {
+        if in_query && b == b' ' {
+            encoded.push('+');
+        } else if needs_escape(b) {
+            encoded.push('%');
+            encoded.push(HEX[(b >> 4) as usize] as char);
+            encoded.push(HEX[(b & 15) as usize] as char);
+        } else {
+            in_query |= b == b'?';
+            encoded.push(b as char);
+        }
+    }
+    Cow::Owned(encoded)
 }
 
 fn join_path(base_path: &str, path: &str) -> String {
@@ -497,6 +536,59 @@ mod test {
                 join(base.clone(), location).unwrap(),
                 expected,
                 "{location}"
+            );
+        }
+    }
+
+    #[test]
+    fn already_encoded_location_is_borrowed() {
+        let location = "/My%20caf%C3%A9?q=a+b";
+        assert!(matches!(encode_location(location), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn join_encodes_location() {
+        let base: Uri = "https://a.test/start".parse().unwrap();
+        for (location, expected) in [
+            ("/My report.pdf", "https://a.test/My%20report.pdf"),
+            ("/search?q=my report", "https://a.test/search?q=my+report"),
+            ("/café?q=ü", "https://a.test/caf%C3%A9?q=%C3%BC"),
+            ("https://b.test/日本", "https://b.test/%E6%97%A5%E6%9C%AC"),
+            ("//b.test/é", "https://b.test/%C3%A9"),
+            ("//[::1]/a b", "https://[::1]/a%20b"),
+            ("https://[::1]?q=a b", "https://[::1]/?q=a+b"),
+            ("/a\"<b>`", "https://a.test/a%22%3Cb%3E%60"),
+            // What is encoded already stays as it is.
+            (
+                "/My%20caf%C3%A9?q=a+b",
+                "https://a.test/My%20caf%C3%A9?q=a+b",
+            ),
+            ("/a b?q=a+b c#ignored", "https://a.test/a%20b?q=a+b+c"),
+            ("//b.test?q=a b", "https://b.test/?q=a+b"),
+            ("/a//b c", "https://a.test/a//b%20c"),
+            (
+                "/?next=https://b.test/a b",
+                "https://a.test/?next=https://b.test/a+b",
+            ),
+            ("/start# é", "https://a.test/start"),
+        ] {
+            assert_eq!(
+                join(base.clone(), location).unwrap(),
+                expected,
+                "{location}"
+            );
+        }
+
+        for bad in [
+            "https://é.test/",
+            "https://b c.test/",
+            "https://[2001: db8::1]/",
+            "//[2001: db8::1]/a b",
+            "https://[2001: db8::1]",
+        ] {
+            assert_eq!(
+                join(base.clone(), bad).unwrap_err(),
+                Error::BadLocationHeader(bad.to_string())
             );
         }
     }

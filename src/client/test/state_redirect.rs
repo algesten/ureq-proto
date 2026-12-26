@@ -164,6 +164,11 @@ fn relative_url_query_fragment_and_dot_segments() {
             "https://a.test/app/login?next=/../../ok",
         ),
         ("https://a.test/x/foo.html", "..", "https://a.test/"),
+        (
+            "https://a.test/x",
+            "/My café.pdf",
+            "https://a.test/My%20caf%C3%A9.pdf",
+        ),
         ("https://a.test?query=1", "next", "https://a.test/next"),
     ] {
         let call = Scenario::builder()
