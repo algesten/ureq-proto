@@ -140,6 +140,39 @@ fn http10_transfer_encoding_prevents_keep_alive_even_for_head() {
 }
 
 #[test]
+fn http10_transfer_encoding_prevents_keep_alive_on_interim_responses() {
+    use crate::client::{Await100Result, RecvResponseResult};
+
+    let scenario = Scenario::builder()
+        .put("https://a.test")
+        .header("expect", "100-continue")
+        .build();
+    let interim = b"HTTP/1.0 100 Continue\r\nTransfer-Encoding: chunked\r\n\r\n";
+    let last = b"HTTP/1.0 204 No Content\r\nConnection: keep-alive\r\n\r\n";
+
+    for delayed in [false, true] {
+        let mut call = scenario.to_await_100();
+        if !delayed {
+            assert_eq!(call.try_read_100(interim).unwrap(), interim.len());
+        }
+        let Await100Result::SendBody(mut body) = call.proceed().unwrap() else {
+            panic!("expected upload");
+        };
+        body.write(&[], &mut [0; 32]).unwrap();
+        let mut call = body.proceed().unwrap();
+        if delayed {
+            assert!(call.try_response(interim, false).unwrap().1.is_none());
+            assert!(!call.can_proceed());
+        }
+        call.try_response(last, false).unwrap();
+        let Some(RecvResponseResult::Cleanup(call)) = call.proceed() else {
+            panic!("expected cleanup");
+        };
+        assert!(call.must_close_connection(), "delayed={delayed}");
+    }
+}
+
+#[test]
 fn forced_head_body_with_non_final_chunked_requires_close() {
     let scenario = Scenario::builder().head("https://a.test").build();
     let mut call = scenario.to_recv_response();
