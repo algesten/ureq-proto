@@ -261,6 +261,28 @@ fn http10_with_keep_alive_capitalized() {
 }
 
 #[test]
+fn reuse_connection_after_forced_head_body() {
+    let input = b"HEAD /path HTTP/1.1\r\nhost: example.com\r\ncontent-length: 5\r\n\r\nhello";
+
+    let mut reply = Reply::new().unwrap();
+    reply.force_recv_body();
+    let (input_used, _) = reply.try_request(input).unwrap();
+
+    let Some(RecvRequestResult::RecvBody(mut reply)) = reply.proceed() else {
+        panic!("Expected RecvBody state");
+    };
+    let mut output = [0; 16];
+    assert_eq!(
+        reply.read(&input[input_used..], &mut output).unwrap(),
+        (5, 5)
+    );
+
+    // The body was read, so there is no reason to close.
+    let reply = reply.proceed().unwrap();
+    assert!(reply.inner().close_reason.is_empty());
+}
+
+#[test]
 fn close_due_to_body_ignored_by_method() {
     const BODY: &str = "GET /b HTTP/1.1\r\nhost: evil\r\n\r\n";
     assert_eq!(BODY.len(), 31);
@@ -276,6 +298,18 @@ fn close_due_to_body_ignored_by_method() {
                 reply.inner().close_reason.first(),
                 Some(&CloseReason::UnreadRequestBody)
             );
+        }
+    }
+}
+
+#[test]
+fn reuse_connection_after_method_without_body() {
+    for target in ["HEAD /a", "CONNECT a:443"] {
+        for header in ["", "content-length: 0\r\n"] {
+            let input = format!("{target} HTTP/1.1\r\nhost: a\r\n{header}\r\n");
+            let reply = cleanup_after(&input);
+
+            assert!(!reply.must_close_connection(), "{target} {header}");
         }
     }
 }
@@ -303,38 +337,4 @@ fn cleanup_after(input: &str) -> Reply<Cleanup> {
         panic!("Expected Cleanup state");
     };
     reply
-}
-
-#[test]
-fn reuse_connection_after_method_without_body() {
-    for target in ["HEAD /a", "CONNECT a:443"] {
-        for header in ["", "content-length: 0\r\n"] {
-            let input = format!("{target} HTTP/1.1\r\nhost: a\r\n{header}\r\n");
-            let reply = cleanup_after(&input);
-
-            assert!(!reply.must_close_connection(), "{target} {header}");
-        }
-    }
-}
-
-#[test]
-fn reuse_connection_after_forced_head_body() {
-    let input = b"HEAD /path HTTP/1.1\r\nhost: example.com\r\ncontent-length: 5\r\n\r\nhello";
-
-    let mut reply = Reply::new().unwrap();
-    reply.force_recv_body();
-    let (input_used, _) = reply.try_request(input).unwrap();
-
-    let Some(RecvRequestResult::RecvBody(mut reply)) = reply.proceed() else {
-        panic!("Expected RecvBody state");
-    };
-    let mut output = [0; 16];
-    assert_eq!(
-        reply.read(&input[input_used..], &mut output).unwrap(),
-        (5, 5)
-    );
-
-    // The body was read, so there is no reason to close.
-    let reply = reply.proceed().unwrap();
-    assert!(reply.inner().close_reason.is_empty());
 }
