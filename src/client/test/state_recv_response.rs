@@ -203,6 +203,7 @@ fn unsolicited_102_processing() {
         maybe_response.is_none(),
         "102 Processing should be consumed, not returned"
     );
+    assert!(!call.can_proceed());
 
     // Server then sends the actual response
     let (input_used, maybe_response) = call.try_response(RESPONSE, true).unwrap();
@@ -229,6 +230,7 @@ fn unsolicited_103_early_hints() {
         maybe_response.is_none(),
         "103 Early Hints should be consumed, not returned"
     );
+    assert!(!call.can_proceed());
 
     // Server then sends the actual response
     let (input_used, maybe_response) = call.try_response(RESPONSE, true).unwrap();
@@ -238,6 +240,18 @@ fn unsolicited_103_early_hints() {
 
     let response = maybe_response.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[test]
+fn interim_response_ignores_body_framing() {
+    let scenario = Scenario::builder().get("https://q.test").build();
+    let mut call = scenario.to_recv_response();
+
+    let interim = b"HTTP/1.1 103 Early Hints\r\nContent-Length: invalid\r\n\r\n";
+    let (used, response) = call.try_response(interim, false).unwrap();
+    assert_eq!(used, interim.len());
+    assert!(response.is_none());
+    assert!(!call.can_proceed());
 }
 
 #[test]
@@ -255,18 +269,21 @@ fn multiple_1xx_responses_in_sequence() {
     let (input_used, maybe_response) = call.try_response(early_hints, true).unwrap();
     assert_eq!(input_used, early_hints.len());
     assert!(maybe_response.is_none());
+    assert!(!call.can_proceed());
 
     // Second: 100 Continue
     let continue_resp = b"HTTP/1.1 100 Continue\r\n\r\n";
     let (input_used, maybe_response) = call.try_response(continue_resp, true).unwrap();
     assert_eq!(input_used, continue_resp.len());
     assert!(maybe_response.is_none());
+    assert!(!call.can_proceed());
 
     // Third: 102 Processing
     let processing = b"HTTP/1.1 102 Processing\r\n\r\n";
     let (input_used, maybe_response) = call.try_response(processing, true).unwrap();
     assert_eq!(input_used, processing.len());
     assert!(maybe_response.is_none());
+    assert!(!call.can_proceed());
 
     // Finally: actual response
     let (input_used, maybe_response) = call.try_response(RESPONSE, true).unwrap();

@@ -2,8 +2,12 @@ use http::{HeaderName, HeaderValue, Method, StatusCode, header};
 
 use crate::util::compare_lowercase_ascii;
 
-#[cfg(feature = "server")]
 pub(crate) trait StatusCodeExt {
+    /// A 1xx response that leaves the client waiting for another HTTP response.
+    #[cfg(feature = "client")]
+    fn is_interim(&self) -> bool;
+
+    #[cfg(feature = "server")]
     fn is_final(&self) -> bool;
 
     /// Check if the status code requires a body according to HTTP spec.
@@ -14,19 +18,35 @@ pub(crate) trait StatusCodeExt {
     /// - 304 (Not Modified)
     ///
     /// All other status codes can include a message body.
+    #[cfg(feature = "server")]
     fn body_allowed(&self) -> bool;
+
+    /// Detect 307/308 redirect
+    #[cfg(feature = "client")]
+    fn is_redirect_retaining_status(&self) -> bool;
 }
 
-#[cfg(feature = "server")]
 impl StatusCodeExt for StatusCode {
+    #[cfg(feature = "client")]
+    fn is_interim(&self) -> bool {
+        self.is_informational() && *self != StatusCode::SWITCHING_PROTOCOLS
+    }
+
+    #[cfg(feature = "server")]
     fn is_final(&self) -> bool {
         (200..=599).contains(&self.as_u16())
     }
 
+    #[cfg(feature = "server")]
     fn body_allowed(&self) -> bool {
         !self.is_informational()
             && *self != StatusCode::NO_CONTENT
             && *self != StatusCode::NOT_MODIFIED
+    }
+
+    #[cfg(feature = "client")]
+    fn is_redirect_retaining_status(&self) -> bool {
+        *self == StatusCode::TEMPORARY_REDIRECT || *self == StatusCode::PERMANENT_REDIRECT
     }
 }
 
@@ -109,19 +129,6 @@ impl<'a, I: Iterator<Item = (&'a HeaderName, &'a HeaderValue)>> HeaderIterExt fo
 
     fn has_expect_100(self) -> bool {
         self.has(header::EXPECT, "100-continue")
-    }
-}
-
-#[cfg(feature = "client")]
-pub(crate) trait StatusExt {
-    /// Detect 307/308 redirect
-    fn is_redirect_retaining_status(&self) -> bool;
-}
-
-#[cfg(feature = "client")]
-impl StatusExt for StatusCode {
-    fn is_redirect_retaining_status(&self) -> bool {
-        *self == StatusCode::TEMPORARY_REDIRECT || *self == StatusCode::PERMANENT_REDIRECT
     }
 }
 

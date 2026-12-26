@@ -2,7 +2,7 @@ use http::{HeaderValue, Response, StatusCode, Version, header};
 
 use crate::Error;
 use crate::body::BodyReader;
-use crate::ext::HeaderIterExt;
+use crate::ext::{HeaderIterExt, StatusCodeExt};
 use crate::parser::{try_parse_partial_response, try_parse_response};
 use crate::util::log_data;
 
@@ -19,10 +19,8 @@ impl Call<RecvResponse> {
     ///
     /// The `(usize, Option<Response()>)` is `(input amount consumed, response`).
     ///
-    /// Notice that it's possible that we get an `input amount consumed` despite not returning
-    /// a `Some(Response)`. This can happen if the server returned a 100-continue, and due to
-    /// timing reasons we did not receive it while we were in the `Await100` call state. This
-    /// "spurios" 100 will be discarded before we parse the actual response.
+    /// Interim responses (1xx except 101 Switching Protocols) consume input and
+    /// return `None`. Call `try_response` again with the remaining input.
     pub fn try_response(
         &mut self,
         input: &[u8],
@@ -49,17 +47,18 @@ impl Call<RecvResponse> {
         let status = response.status();
 
         if status == StatusCode::CONTINUE {
-            // Consume 100 Continue and clear the await flag for delayed 100-continue
+            // Clear the await flag for a delayed 100 Continue.
             self.inner.await_100_continue = false;
+        }
+
+        if status.is_interim() {
             return Ok((input_used, None));
-        } else if status == StatusCode::SWITCHING_PROTOCOLS {
+        }
+
+        if status == StatusCode::SWITCHING_PROTOCOLS {
             // 101 is special: mark connection so it won't be returned to pool,
             // but return the response to the caller (don't consume it).
             self.inner.close_reason.push(CloseReason::ProtocolSwitch);
-            // Fall through to return the response
-        } else if status.is_informational() {
-            // Other 1xx (102 Processing, 103 Early Hints, etc.): consume and wait for final response
-            return Ok((input_used, None));
         }
 
         self.inner.status = Some(response.status());
@@ -142,9 +141,9 @@ impl Call<RecvResponse> {
         log_data(&input[..input_used]);
 
         let http10 = response.version() == Version::HTTP_10;
-        let status = response.status().as_u16();
+        let status = response.status();
 
-        if status == StatusCode::CONTINUE {
+        if status.is_interim() {
             // RFC 9110 §15.2 allows header fields on 1xx; ignore them.
             return Ok(Some((input_used, response)));
         }
@@ -153,7 +152,7 @@ impl Call<RecvResponse> {
         let recv_body_mode = BodyReader::for_response(
             http10,
             self.inner.request.method(),
-            status,
+            status.as_u16(),
             force_recv,
             response.headers(),
         )?;

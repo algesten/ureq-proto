@@ -2,7 +2,7 @@ use http::uri::Scheme;
 use http::{Method, StatusCode, Uri, header};
 
 use crate::Error;
-use crate::ext::{MethodExt, StatusExt};
+use crate::ext::{MethodExt, StatusCodeExt};
 
 use super::state::{Cleanup, Prepare, Redirect};
 use super::{Call, RedirectAuthHeaders};
