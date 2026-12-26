@@ -372,19 +372,15 @@ impl BodyReader {
     fn header_defined(http10: bool, headers: &HeaderMap) -> Result<Option<Self>, Error> {
         let content_length = parse_content_length(headers.get_all(header::CONTENT_LENGTH).iter())?;
 
-        let mut values = headers.get_all(header::TRANSFER_ENCODING).iter().peekable();
-        if values.peek().is_some() {
+        let te = headers.get_all(header::TRANSFER_ENCODING);
+        if te.iter().next().is_some() {
             // https://datatracker.ietf.org/doc/html/rfc2616#section-4.4
             // Messages MUST NOT include both a Content-Length header field and a
             // non-identity transfer-coding. If the message does include a non-
             // identity transfer-coding, the Content-Length MUST be ignored.
 
             // Only a final chunked coding frames the body (RFC 9112 section 6.3).
-            let last = values
-                .flat_map(|v| v.as_bytes().split(|&b| b == b','))
-                .map(trim_ows)
-                .rfind(|v| !v.is_empty());
-            if !http10 && last.is_some_and(|v| v.eq_ignore_ascii_case(b"chunked")) {
+            if !http10 && final_coding_is_chunked(te) {
                 return Ok(Some(Self::Chunked(Dechunker::new())));
             }
             return Ok(None);
@@ -606,6 +602,15 @@ pub(crate) fn parse_content_length_value(value: &[u8]) -> Result<u64, Error> {
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
         .ok_or(Error::BadContentLengthHeader)
+}
+
+#[cfg(feature = "client")]
+fn final_coding_is_chunked(te: header::GetAll<'_, HeaderValue>) -> bool {
+    te.iter()
+        .flat_map(|v| v.as_bytes().split(|&b| b == b','))
+        .map(trim_ows)
+        .rfind(|v| !v.is_empty())
+        .is_some_and(|v| v.eq_ignore_ascii_case(b"chunked"))
 }
 
 /// Strip optional whitespace (SP / HTAB) from both ends.
