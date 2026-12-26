@@ -108,7 +108,13 @@ impl Call<Redirect> {
             headers.remove(header::CONTENT_ENCODING);
             headers.remove(header::CONTENT_LANGUAGE);
             headers.remove(header::CONTENT_LOCATION);
+            headers.remove(header::CONTENT_RANGE);
             headers.remove(header::CONTENT_TYPE);
+            headers.remove(header::LAST_MODIFIED);
+            headers.remove("digest");
+            headers.remove("content-digest");
+            headers.remove("repr-digest");
+            headers.remove(header::TRAILER);
             headers.remove(header::TRANSFER_ENCODING);
             headers.remove(header::EXPECT);
         }
