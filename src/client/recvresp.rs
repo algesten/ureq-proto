@@ -17,10 +17,15 @@ impl Call<RecvResponse> {
     ///   and proceed without reading the entire header. This is useful for broken servers that
     ///   don't send an entire \r\n at the end of the preamble.
     ///
-    /// The `(usize, Option<Response()>)` is `(input amount consumed, response`).
+    /// Returns the number of input bytes consumed and an optional response.
     ///
-    /// Interim responses (1xx except 101 Switching Protocols) consume input and
-    /// return `None`. Call `try_response` again with the remaining input.
+    /// Notice that `try_response` can consume input even when it returns `None` for the
+    /// response. For example, the server may send a `100 Continue` that arrives after
+    /// the call has already left the `Await100` state. We discard this delayed
+    /// `100 Continue` before parsing the final response.
+    ///
+    /// This applies to all interim responses (1xx except `101 Switching Protocols`).
+    /// Skip the consumed bytes and call `try_response` again with the remaining input.
     pub fn try_response(
         &mut self,
         input: &[u8],
