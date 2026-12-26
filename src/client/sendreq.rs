@@ -5,7 +5,6 @@ use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use http::uri::Scheme;
 use http::{HeaderMap, HeaderValue, Method, Uri, Version, header};
-use percent_encoding::percent_decode_str;
 
 use crate::Error;
 use crate::client::amended::AmendedRequest;
@@ -145,10 +144,10 @@ impl Call<SendRequest> {
                 if auth.userinfo().is_some() && !info.req_auth_header {
                     let user = auth.username().unwrap_or_default();
                     let pass = auth.password().unwrap_or_default();
-                    // The userinfo is percent-encoded in the uri, but not in the header.
-                    let mut creds: Vec<u8> = percent_decode_str(user).collect();
+                    let mut creds = Vec::with_capacity(user.len() + 1 + pass.len());
+                    decode_userinfo(user, &mut creds);
                     creds.push(b':');
-                    creds.extend(percent_decode_str(pass));
+                    decode_userinfo(pass, &mut creds);
                     let creds = BASE64_STANDARD.encode(creds);
                     let auth = format!("Basic {}", creds);
                     self.inner.request.set_header(header::AUTHORIZATION, auth)?;
@@ -191,6 +190,24 @@ fn maybe_with_port(host: &str, uri: &Uri) -> Result<HeaderValue, Error> {
 
     // Fall back on no port (without allocating).
     from_str(host)
+}
+
+// Decode URI escapes once. Keep literal plus signs and malformed escapes intact.
+fn decode_userinfo(input: &str, output: &mut Vec<u8>) {
+    let mut bytes = input.as_bytes();
+    while let Some((&first, rest)) = bytes.split_first() {
+        bytes = rest;
+        if let (b'%', &[hi, lo, ..]) = (first, rest) {
+            let hi = char::from(hi).to_digit(16);
+            let lo = char::from(lo).to_digit(16);
+            if let (Some(hi), Some(lo)) = (hi, lo) {
+                output.push((hi * 16 + lo) as u8);
+                bytes = &rest[2..];
+                continue;
+            }
+        }
+        output.push(first);
+    }
 }
 
 fn try_write_prelude(

@@ -22,4 +22,3 @@ base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 http = { version = "1.5.0", default-features = false, features = ["std"] }
 httparse = { version = "1.8.0", default-features = false }
 log = "0.4.22"
-percent-encoding = { version = "2.3.1", default-features = false }

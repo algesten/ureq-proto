@@ -180,6 +180,10 @@ fn userinfo_is_percent_decoded() {
         ("us%40er:p%3Ass%2F%25", &b"us@er:p:ss/%"[..]),
         ("us%40er", b"us@er:"),
         ("a+b:c+d", b"a+b:c+d"),
+        ("user:p%2540ss", b"user:p%40ss"),
+        ("user:%2f%2F", b"user://"),
+        ("user:%xx%4G%41%2", b"user:%xx%4GA%2"),
+        ("user:100%", b"user:100%"),
         ("user:%E5%FF", b"user:\xE5\xFF"),
     ] {
         let uri = format!("http://{userinfo}@q.test/a");
