@@ -82,12 +82,10 @@ impl Call<RecvResponse> {
         let has_close = headers.iter().has(header::CONNECTION, "close");
         let has_keep_alive = headers.iter().has(header::CONNECTION, "keep-alive");
         let is_http10 = response.version() == Version::HTTP_10;
-        // HTTP/1.0 with Transfer-Encoding must close even on HEAD (RFC 9112 section 6.1).
-        let faulty_framing = is_http10 && headers.contains_key(header::TRANSFER_ENCODING);
         let close_reasons = &mut self.inner.close_reason;
         if has_close {
             close_reasons.push(CloseReason::ServerConnectionClose);
-        } else if faulty_framing || (is_http10 && !has_keep_alive) {
+        } else if is_http10 && !has_keep_alive && close_reasons.is_empty() {
             close_reasons.push(CloseReason::Http10DefaultClose);
         }
 
@@ -146,6 +144,7 @@ impl Call<RecvResponse> {
 
         log_data(&input[..input_used]);
 
+        self.inner.check_http10_framing(&response);
         let http10 = response.version() == Version::HTTP_10;
         let status = response.status();
 
