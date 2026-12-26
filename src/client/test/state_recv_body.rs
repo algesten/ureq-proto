@@ -93,6 +93,14 @@ fn recv_body_chunked_full() {
     assert_eq!(output_used, 5);
     assert_eq!(output[..output_used].as_str(), "hello");
     assert!(call.can_proceed());
+
+    // The client also accepts padded sizes.
+    let mut call = scenario.to_recv_body();
+    let input = b" 5\t\r\nhello\r\n 0 \r\n\r\n";
+    let mut output = [0; 16];
+    assert_eq!(call.read(input, &mut output).unwrap(), (input.len(), 5));
+    assert_eq!(&output[..5], b"hello");
+    assert!(call.can_proceed());
 }
 
 #[test]

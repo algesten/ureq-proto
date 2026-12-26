@@ -11,6 +11,10 @@ impl Call<RecvBody> {
     /// there will be less `output` bytes than `input`.
     ///
     /// The result `(usize, usize)` is `(input consumed, output buffer used)`.
+    ///
+    /// For compatibility with servers that pad chunk sizes, the client accepts
+    /// spaces and tabs around the hexadecimal digits. Signed sizes and bare
+    /// line feeds in the size line are rejected.
     pub fn read(&mut self, input: &[u8], output: &mut [u8]) -> Result<(usize, usize), Error> {
         let rbm = self.inner.state.reader.as_mut().unwrap();
 
@@ -18,7 +22,8 @@ impl Call<RecvBody> {
             return Ok((0, 0));
         }
 
-        rbm.read(input, output, self.inner.state.stop_on_chunk_boundary)
+        let stop = self.inner.state.stop_on_chunk_boundary;
+        rbm.read(input, output, stop, false)
     }
 
     /// Set if we are stopping on chunk boundaries.

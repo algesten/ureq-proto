@@ -47,6 +47,13 @@ fn read_chunked_body() {
 
     // Verify the body is fully received
     assert!(reply.is_ended());
+
+    // The server rejects padded sizes.
+    let mut reply = scenario.to_recv_body();
+    assert_eq!(
+        reply.read(b" 5\t\r\nhello\r\n 0 \r\n\r\n", &mut [0; 16]),
+        Err(crate::Error::ChunkLenNotANumber)
+    );
 }
 
 #[test]

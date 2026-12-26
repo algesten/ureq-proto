@@ -24,7 +24,12 @@ impl Dechunker {
         Dechunker::Size
     }
 
-    pub fn parse_input(&mut self, src: &[u8], dst: &mut [u8]) -> Result<(usize, usize), Error> {
+    pub fn parse_input(
+        &mut self,
+        src: &[u8],
+        dst: &mut [u8],
+        strict: bool,
+    ) -> Result<(usize, usize), Error> {
         let mut pos = Pos {
             index_in: 0,
             index_out: 0,
@@ -32,7 +37,7 @@ impl Dechunker {
 
         loop {
             let more = match self {
-                Dechunker::Size => self.read_size(src, &mut pos)?,
+                Dechunker::Size => self.read_size(src, &mut pos, strict)?,
                 Dechunker::Chunk(_) => self.read_data(src, dst, &mut pos)?,
                 Dechunker::CrLf => self.expect_crlf(src, &mut pos)?,
                 Dechunker::Ending => self.trailer_or_ended(src, &mut pos)?,
@@ -66,12 +71,15 @@ impl Dechunker {
         matches!(self, Self::Ending)
     }
 
-    fn read_size(&mut self, src: &[u8], pos: &mut Pos) -> Result<bool, Error> {
+    fn read_size(&mut self, src: &[u8], pos: &mut Pos, strict: bool) -> Result<bool, Error> {
         let src = &src[pos.index_in..];
 
-        let i = match find_crlf(src) {
-            Some(v) => v,
-            None => return Ok(false),
+        // A bare LF can make readers disagree about where the chunk starts.
+        let i = match src.iter().position(|b| matches!(b, b'\r' | b'\n')) {
+            Some(i) if src[i] == b'\n' => return Err(Error::ChunkLenNotANumber),
+            Some(i) if src.get(i + 1) == Some(&b'\n') => i,
+            Some(i) if i + 1 < src.len() => return Err(Error::ChunkExpectedCrLf),
+            _ => return Ok(false),
         };
 
         const SANITY_CHECK: usize = 20;
@@ -80,12 +88,20 @@ impl Dechunker {
         if i > SANITY_CHECK {
             return Err(Error::ChunkExpectedCrLf);
         }
-        let maybe_meta = src.iter().take(100).position(|c| *c == b';');
 
-        let len_end = maybe_meta.unwrap_or(SANITY_CHECK + 1).min(i);
-        let len_str = str::from_utf8(&src[..len_end])
-            .map_err(|_| Error::ChunkLenNotAscii)?
-            .trim();
+        let len_end = src[..i].iter().position(|c| *c == b';').unwrap_or(i);
+        let size = str::from_utf8(&src[..len_end]).map_err(|_| Error::ChunkLenNotAscii)?;
+
+        // RFC 9112 §7.1.1 permits whitespace before an extension.
+        let len_str = match (strict, len_end < i) {
+            (false, _) => size.trim_matches([' ', '\t']),
+            (true, true) => size.trim_end_matches([' ', '\t']),
+            (true, false) => size,
+        };
+        // from_str_radix also accepts a leading plus sign.
+        if len_str.starts_with('+') {
+            return Err(Error::ChunkLenNotANumber);
+        }
 
         let len = usize::from_str_radix(len_str, 16).map_err(|_| Error::ChunkLenNotANumber)?;
 
@@ -185,11 +201,11 @@ mod test {
     fn test_dechunk_size() -> Result<(), Error> {
         let mut d = Dechunker::new();
         let mut b = [0; 1024];
-        assert_eq!(d.parse_input(b"", &mut b)?, (0, 0));
-        assert_eq!(d.parse_input(b"2", &mut b)?, (0, 0));
-        assert_eq!(d.parse_input(b"2\r", &mut b)?, (0, 0));
+        assert_eq!(d.parse_input(b"", &mut b, true)?, (0, 0));
+        assert_eq!(d.parse_input(b"2", &mut b, true)?, (0, 0));
+        assert_eq!(d.parse_input(b"2\r", &mut b, true)?, (0, 0));
         assert_eq!(d.left(), 0);
-        assert_eq!(d.parse_input(b"2\r\n", &mut b)?, (3, 0));
+        assert_eq!(d.parse_input(b"2\r\n", &mut b, true)?, (3, 0));
         assert_eq!(d.left(), 2);
         Ok(())
     }
@@ -198,8 +214,8 @@ mod test {
     fn test_dechunk_size_meta() -> Result<(), Error> {
         let mut d = Dechunker::new();
         let mut b = [0; 1024];
-        assert_eq!(d.parse_input(b"2;meta\r", &mut b)?, (0, 0));
-        assert_eq!(d.parse_input(b"2;meta\r\n", &mut b)?, (8, 0));
+        assert_eq!(d.parse_input(b"2;meta\r", &mut b, true)?, (0, 0));
+        assert_eq!(d.parse_input(b"2;meta\r\n", &mut b, true)?, (8, 0));
         Ok(())
     }
 
@@ -207,9 +223,56 @@ mod test {
     fn test_dechunk_size_not_meta() -> Result<(), Error> {
         let mut d = Dechunker::new();
         let mut b = [0; 1024];
-        assert_eq!(d.parse_input(b"9\r\nnot meta;\r\n", &mut b)?, (14, 9));
+        assert_eq!(d.parse_input(b"9\r\nnot meta;\r\n", &mut b, true)?, (14, 9));
         assert_eq!(String::from_utf8_lossy(&b[..9]), "not meta;");
         Ok(())
+    }
+
+    #[test]
+    fn test_dechunk_size_padding() {
+        for line in ["5", "05", "5;a=b", "5 ;a=b", "5 \t; a"] {
+            assert_eq!(parse_size(line, true), Ok(5));
+            assert_eq!(parse_size(line, false), Ok(5));
+        }
+        for line in [" 5", "\t5", "5 ", "5\t", " 5 ;a=b"] {
+            assert_eq!(parse_size(line, true), Err(Error::ChunkLenNotANumber));
+            assert_eq!(parse_size(line, false), Ok(5));
+        }
+    }
+
+    #[test]
+    fn test_dechunk_size_malformed() {
+        let lines = [
+            "", " ", ";a", "+5", "-5", "0x5", "5 5", "\u{a0}5", "\n5", "5\n", "5;a\nb",
+        ];
+        for line in lines {
+            for strict in [true, false] {
+                assert_eq!(
+                    parse_size(line, strict),
+                    Err(Error::ChunkLenNotANumber),
+                    "{line:?}"
+                );
+            }
+        }
+    }
+
+    fn parse_size(line: &str, strict: bool) -> Result<usize, Error> {
+        let mut d = Dechunker::new();
+        let input = format!("{line}\r\n");
+        assert_eq!(
+            d.parse_input(input.as_bytes(), &mut [], strict)?,
+            (input.len(), 0)
+        );
+        Ok(d.left())
+    }
+
+    /// A reader that ends the line at the bare LF sees the request inside of a chunk.
+    #[test]
+    fn test_dechunk_size_hidden_request() {
+        let mut d = Dechunker::new();
+        let input = b"2;\nxx\r\n24\r\n0\r\n\r\nGET /b HTTP/1.1\r\nhost: evil\r\n\r\n\r\n0\r\n\r\n";
+        let result = d.parse_input(input, &mut [0; 1024], true);
+        assert_eq!(result, Err(Error::ChunkLenNotANumber));
     }
 
     #[test]
@@ -217,17 +280,17 @@ mod test {
     fn test_dechunk_data() -> Result<(), Error> {
         let mut d = Dechunker::new();
         let mut b = [0; 1024];
-        assert_eq!(d.parse_input(b"2\r\nOK", &mut b)?, (5, 2));
+        assert_eq!(d.parse_input(b"2\r\nOK", &mut b, true)?, (5, 2));
         assert_eq!(&b[..2], b"OK");
         assert_eq!(d.left(), 0);
-        assert_eq!(d.parse_input(b"\r\n", &mut b)?, (2, 0));
+        assert_eq!(d.parse_input(b"\r\n", &mut b, true)?, (2, 0));
         assert_eq!(d.left(), 0);
         assert!(!d.is_ended());
         assert!(!d.is_ending());
-        assert_eq!(d.parse_input(b"0\r\n", &mut b)?, (3, 0));
+        assert_eq!(d.parse_input(b"0\r\n", &mut b, true)?, (3, 0));
         assert!(!d.is_ended());
         assert!(d.is_ending());
-        assert_eq!(d.parse_input(b"\r\n", &mut b)?, (2, 0));
+        assert_eq!(d.parse_input(b"\r\n", &mut b, true)?, (2, 0));
         assert!(d.is_ended());
         assert!(!d.is_ending());
         Ok(())
@@ -238,7 +301,7 @@ mod test {
         let mut d = Dechunker::new();
         let mut b = [0; 1024];
         const DATA: &[u8] = b"4\r\ndata\r\n4\r\nmoar\r\n";
-        assert_eq!(d.parse_input(DATA, &mut b)?, (9, 4));
+        assert_eq!(d.parse_input(DATA, &mut b, true)?, (9, 4));
 
         // Stop reading on every chunk boundary.
         assert!(d.is_on_chunk_boundary());
