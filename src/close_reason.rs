@@ -11,7 +11,7 @@ pub enum CloseReason {
     /// Server sent `connection: close`.
     ServerConnectionClose,
 
-    /// HTTP/1.0 response did not opt in to persistent connections.
+    /// HTTP/1.0 response lacks keep-alive or contains Transfer-Encoding.
     /// See [RFC 9112 §9.3](https://www.rfc-editor.org/rfc/rfc9112#section-9.3).
     Http10DefaultClose,
 
