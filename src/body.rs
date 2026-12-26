@@ -338,6 +338,19 @@ impl BodyReader {
         })
     }
 
+    // After for_request validates framing, any transfer coding is chunked
+    // and all Content-Length values agree, including lists and leading zeros.
+    #[cfg(feature = "server")]
+    pub fn did_declare_body(headers: &HeaderMap) -> bool {
+        if headers.contains_key(header::TRANSFER_ENCODING) {
+            return true;
+        }
+
+        headers
+            .get(header::CONTENT_LENGTH)
+            .is_some_and(|v| v.as_bytes().iter().any(|b| matches!(b, b'1'..=b'9')))
+    }
+
     #[cfg(feature = "client")]
     // https://datatracker.ietf.org/doc/html/rfc2616#section-4.3
     pub fn for_response(

@@ -1,4 +1,4 @@
-use http::{HeaderMap, Request, Version, header};
+use http::{Request, Version, header};
 
 use crate::body::BodyReader;
 use crate::ext::{HeaderIterExt, MethodExt};
@@ -105,7 +105,7 @@ impl Reply<RecvRequest> {
         )?;
 
         let ignore_body = !method.allow_request_body() && !self.inner.force_recv_body;
-        if ignore_body && declares_body(request.headers()) {
+        if ignore_body && BodyReader::did_declare_body(request.headers()) {
             self.inner
                 .record_close_reason(CloseReason::UnreadRequestBody);
         }
@@ -113,18 +113,6 @@ impl Reply<RecvRequest> {
 
         Ok(Some((input_used, request)))
     }
-}
-
-// for_request already validated the framing. Any transfer coding is chunked,
-// and all Content-Length values agree, including lists and leading zeros.
-fn declares_body(headers: &HeaderMap) -> bool {
-    if headers.contains_key(header::TRANSFER_ENCODING) {
-        return true;
-    }
-
-    headers
-        .get(header::CONTENT_LENGTH)
-        .is_some_and(|v| v.as_bytes().iter().any(|b| matches!(b, b'1'..=b'9')))
 }
 
 impl Inner {
