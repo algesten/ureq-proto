@@ -288,7 +288,11 @@ fn close_due_to_body_ignored_by_method() {
     assert_eq!(BODY.len(), 31);
 
     for target in ["HEAD /a", "CONNECT a:443"] {
-        for header in ["content-length: 31", "transfer-encoding: chunked"] {
+        for header in [
+            "content-length: 31",
+            "content-length: 031, 31",
+            "transfer-encoding: chunked",
+        ] {
             let input = format!("{target} HTTP/1.1\r\nhost: a\r\n{header}\r\n\r\n{BODY}");
             let reply = cleanup_after(&input);
 
@@ -305,7 +309,7 @@ fn close_due_to_body_ignored_by_method() {
 #[test]
 fn reuse_connection_after_method_without_body() {
     for target in ["HEAD /a", "CONNECT a:443"] {
-        for header in ["", "content-length: 0\r\n"] {
+        for header in ["", "content-length: 0\r\n", "content-length: 00, 0\r\n"] {
             let input = format!("{target} HTTP/1.1\r\nhost: a\r\n{header}\r\n");
             let reply = cleanup_after(&input);
 

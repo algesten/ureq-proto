@@ -300,7 +300,15 @@ impl BodyReader {
     }
 
     #[cfg(feature = "server")]
-    pub fn for_request(http10: bool, headers: &HeaderMap) -> Result<Self, Error> {
+    pub fn for_request(
+        http10: bool,
+        method: &Method,
+        force_send: bool,
+        headers: &HeaderMap,
+    ) -> Result<Self, Error> {
+        use crate::ext::MethodExt;
+
+        // Validate framing even when the method makes us ignore the body.
         let has_transfer_encoding = headers.contains_key(header::TRANSFER_ENCODING);
 
         if has_transfer_encoding && http10 {
@@ -317,6 +325,10 @@ impl BodyReader {
 
         let chunked = request_transfer_encoding(headers)?;
         let content_length = parse_content_length(headers.get_all(header::CONTENT_LENGTH).iter())?;
+
+        if !method.allow_request_body() && !force_send {
+            return Ok(Self::NoBody);
+        }
 
         Ok(match content_length {
             _ if chunked => Self::Chunked(Dechunker::new()),
@@ -926,7 +938,7 @@ mod transfer_encoding_tests {
         ] {
             let headers = transfer_encoding(values);
             assert_eq!(
-                BodyReader::for_request(false, &headers).unwrap_err(),
+                BodyReader::for_request(false, &Method::POST, false, &headers).unwrap_err(),
                 err,
                 "{values:?}"
             );

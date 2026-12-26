@@ -1,4 +1,4 @@
-use http::{Request, Version, header};
+use http::{HeaderMap, Request, Version, header};
 
 use crate::body::BodyReader;
 use crate::ext::{HeaderIterExt, MethodExt};
@@ -95,21 +95,36 @@ impl Reply<RecvRequest> {
         log_data(&input[..input_used]);
 
         let http10 = request.version() == Version::HTTP_10;
-        let mut reader = BodyReader::for_request(http10, request.headers())?;
+        let method = request.method();
 
-        // RFC 9112 section 9.3: ignoring a framed body leaves unread bytes
-        // that must not be interpreted as the next request.
-        let ignore_body = !request.method().allow_request_body() && !self.inner.force_recv_body;
-        if ignore_body && reader.has_body() {
+        let reader = BodyReader::for_request(
+            http10,
+            method,
+            self.inner.force_recv_body,
+            request.headers(),
+        )?;
+
+        let ignore_body = !method.allow_request_body() && !self.inner.force_recv_body;
+        if ignore_body && declares_body(request.headers()) {
             self.inner
                 .record_close_reason(CloseReason::UnreadRequestBody);
-            reader = BodyReader::NoBody;
         }
-
         self.inner.state.reader = Some(reader);
 
         Ok(Some((input_used, request)))
     }
+}
+
+// for_request already validated the framing. Any transfer coding is chunked,
+// and all Content-Length values agree, including lists and leading zeros.
+fn declares_body(headers: &HeaderMap) -> bool {
+    if headers.contains_key(header::TRANSFER_ENCODING) {
+        return true;
+    }
+
+    headers
+        .get(header::CONTENT_LENGTH)
+        .is_some_and(|v| v.as_bytes().iter().any(|b| matches!(b, b'1'..=b'9')))
 }
 
 impl Inner {
