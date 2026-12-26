@@ -131,7 +131,26 @@ fn http10_transfer_encoding_prevents_keep_alive_even_for_head() {
                 .unwrap(),
         )
         .build();
-    assert!(scenario.to_cleanup().must_close_connection());
+    let call = scenario.to_cleanup();
+    assert!(call.must_close_connection());
+    assert_ne!(
+        call.close_reason(),
+        Some("server sent HTTP/1.0 without keep-alive")
+    );
+}
+
+#[test]
+fn forced_head_body_with_non_final_chunked_requires_close() {
+    let scenario = Scenario::builder().head("https://a.test").build();
+    let mut call = scenario.to_recv_response();
+    call.force_recv_body();
+    let input = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked, gzip\r\n\r\n";
+    call.try_response(input, false).unwrap();
+    let result = call.proceed().unwrap();
+    let crate::client::RecvResponseResult::RecvBody(body) = result else {
+        panic!("expected forced response body");
+    };
+    assert_eq!(body.body_mode(), crate::BodyMode::CloseDelimited);
 }
 
 #[test]
