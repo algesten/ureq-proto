@@ -561,7 +561,11 @@ mod test {
             );
         }
 
-        for bad in ["https://é.test/", "https://b c.test/"] {
+        for bad in [
+            "https://é.test/",
+            "https://b c.test/",
+            "https://[2001: db8::1]/",
+        ] {
             assert_eq!(
                 join(base.clone(), bad).unwrap_err(),
                 Error::BadLocationHeader(bad.to_string())
