@@ -1,6 +1,6 @@
 use std::{fmt, mem};
 
-use http::uri::{Authority, Scheme};
+use http::uri::Scheme;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Uri, Version, header};
 
 use crate::Error;
@@ -35,13 +35,6 @@ use crate::ext::{MethodExt, SchemeExt};
 pub(crate) struct AmendedRequest {
     request: Request<()>,
     headers: Vec<(HeaderName, HeaderValue)>,
-    // Position among the amendments, so the writer can generate the value lazily.
-    basic_auth_at: Option<usize>,
-}
-
-pub(crate) enum AmendedHeaderValue<'a> {
-    Value(&'a HeaderValue),
-    Basic(&'a Authority),
 }
 
 enum AllHeaders<N, R> {
@@ -78,7 +71,6 @@ impl AmendedRequest {
         AmendedRequest {
             request,
             headers: vec![],
-            basic_auth_at: None,
         }
     }
 
@@ -155,31 +147,8 @@ impl AmendedRequest {
             .chain(self.request.headers().iter())
     }
 
-    pub fn add_basic_auth(&mut self) {
-        self.basic_auth_at = Some(self.headers.len());
-    }
-
-    pub fn basic_auth(&self) -> Option<&Authority> {
-        self.basic_auth_at?;
-        self.uri().authority()
-    }
-
     /// Iterate over all headers with the name casing used for transmission.
-    pub fn all_headers(&self) -> impl Iterator<Item = (&str, AmendedHeaderValue<'_>)> {
-        let mut fields = self.stored_headers();
-        (0..).map_while(move |index| {
-            if self.basic_auth_at == Some(index) {
-                return Some((
-                    "authorization",
-                    AmendedHeaderValue::Basic(self.basic_auth()?),
-                ));
-            }
-            let (name, value) = fields.next()?;
-            Some((name, AmendedHeaderValue::Value(value)))
-        })
-    }
-
-    fn stored_headers(&self) -> impl Iterator<Item = (&str, &HeaderValue)> {
+    pub fn all_headers(&self) -> impl Iterator<Item = (&str, &HeaderValue)> {
         let Some(casing) = self.request.extensions().get::<HeaderCasing>() else {
             return AllHeaders::Normal(self.headers().map(|(name, value)| (name.as_str(), value)));
         };
@@ -209,7 +178,7 @@ impl AmendedRequest {
     }
 
     pub fn headers_len(&self) -> usize {
-        self.headers().count() + usize::from(self.basic_auth_at.is_some())
+        self.headers().count()
     }
 
     #[cfg(test)]

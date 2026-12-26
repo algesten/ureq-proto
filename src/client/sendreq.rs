@@ -1,13 +1,13 @@
 use std::fmt;
-use std::io::{self, Read, Write};
+use std::io::Write;
 
+use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
-use base64::write::EncoderWriter;
-use http::uri::{Authority, Scheme};
+use http::uri::Scheme;
 use http::{HeaderMap, HeaderValue, Method, Uri, Version, header};
 
 use crate::Error;
-use crate::client::amended::{AmendedHeaderValue, AmendedRequest};
+use crate::client::amended::AmendedRequest;
 use crate::ext::{AuthorityExt, MethodExt, SchemeExt};
 use crate::util::Writer;
 
@@ -73,13 +73,6 @@ impl Call<SendRequest> {
         let mut map = HeaderMap::new();
         for (k, v) in self.inner.request.headers() {
             map.insert(k, v.clone());
-        }
-        if let Some(auth) = self.inner.request.basic_auth() {
-            // Only callers requesting an owned map need an owned header value.
-            let mut value = Vec::new();
-            write_basic_auth(auth, &mut value).expect("writing to a Vec cannot fail");
-            let value = HeaderValue::try_from(value).map_err(|_| Error::BadAuthorizationHeader)?;
-            map.insert(header::AUTHORIZATION, value);
         }
         Ok(map)
     }
@@ -149,7 +142,19 @@ impl Call<SendRequest> {
         if let Some(auth) = self.inner.request.uri().authority() {
             if self.inner.request.method() != Method::CONNECT {
                 if auth.userinfo().is_some() && !info.req_auth_header {
-                    self.inner.request.add_basic_auth();
+                    let user = auth.username().unwrap_or_default();
+                    let pass = auth.password().unwrap_or_default();
+
+                    // Credentials are converted into another representation for Basic auth.
+                    // Decode URI escapes before Base64-encoding the username and password.
+                    // The path and query remain URI components and keep their escapes.
+                    let mut creds = Vec::with_capacity(user.len() + 1 + pass.len());
+                    decode_userinfo(user, &mut creds);
+                    creds.push(b':');
+                    decode_userinfo(pass, &mut creds);
+                    let creds = BASE64_STANDARD.encode(creds);
+                    let auth = format!("Basic {}", creds);
+                    self.inner.request.set_header(header::AUTHORIZATION, auth)?;
                 }
             } else if !info.req_host_header {
                 self.inner
@@ -171,47 +176,6 @@ impl Call<SendRequest> {
     }
 }
 
-// Credentials are converted into another representation for Basic auth.
-// Decode URI escapes before Base64-encoding the username and password.
-// The path and query remain URI components and keep their escapes.
-fn write_basic_auth(auth: &Authority, out: &mut impl Write) -> io::Result<()> {
-    out.write_all(b"Basic ")?;
-    let user = auth.username().unwrap_or_default();
-    let pass = auth.password().unwrap_or_default();
-    let mut credentials = Decoded(user.as_bytes())
-        .chain(&b":"[..])
-        .chain(Decoded(pass.as_bytes()));
-    let mut encoder = EncoderWriter::new(out, &BASE64_STANDARD);
-    io::copy(&mut credentials, &mut encoder)?;
-    encoder.finish()?;
-    Ok(())
-}
-
-// Keep literal plus signs and malformed escapes intact.
-struct Decoded<'a>(&'a [u8]);
-
-impl Read for Decoded<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        for (i, dst) in buf.iter_mut().enumerate() {
-            let Some((&first, rest)) = self.0.split_first() else {
-                return Ok(i);
-            };
-            self.0 = rest;
-            *dst = first;
-            let (b'%', &[hi, lo, ..]) = (first, rest) else {
-                continue;
-            };
-            let hi = char::from(hi).to_digit(16);
-            let lo = char::from(lo).to_digit(16);
-            if let (Some(hi), Some(lo)) = (hi, lo) {
-                *dst = (hi * 16 + lo) as u8;
-                self.0 = &rest[2..];
-            }
-        }
-        Ok(buf.len())
-    }
-}
-
 fn maybe_with_port(host: &str, uri: &Uri) -> Result<HeaderValue, Error> {
     fn from_str(src: &str) -> Result<HeaderValue, Error> {
         HeaderValue::from_str(src).map_err(|e| Error::BadHeader(e.to_string()))
@@ -230,6 +194,24 @@ fn maybe_with_port(host: &str, uri: &Uri) -> Result<HeaderValue, Error> {
 
     // Fall back on no port (without allocating).
     from_str(host)
+}
+
+// Decode URI escapes once. Keep literal plus signs and malformed escapes intact.
+fn decode_userinfo(input: &str, output: &mut Vec<u8>) {
+    let mut bytes = input.as_bytes();
+    while let Some((&first, rest)) = bytes.split_first() {
+        bytes = rest;
+        if let (b'%', &[hi, lo, ..]) = (first, rest) {
+            let hi = char::from(hi).to_digit(16);
+            let lo = char::from(lo).to_digit(16);
+            if let (Some(hi), Some(lo)) = (hi, lo) {
+                output.push((hi * 16 + lo) as u8);
+                bytes = &rest[2..];
+                continue;
+            }
+        }
+        output.push(first);
+    }
 }
 
 fn try_write_prelude(
@@ -289,15 +271,12 @@ fn do_write_send_line(line: (&Method, impl fmt::Display, Version), w: &mut Write
 
 fn do_write_headers<'a, I>(headers: I, index: &mut usize, last_index: usize, w: &mut Writer)
 where
-    I: Iterator<Item = (&'a str, AmendedHeaderValue<'a>)>,
+    I: Iterator<Item = (&'a str, &'a HeaderValue)>,
 {
     for h in headers {
         let success = w.try_write(|w| {
             write!(w, "{}: ", h.0)?;
-            match h.1 {
-                AmendedHeaderValue::Value(v) => w.write_all(v.as_bytes())?,
-                AmendedHeaderValue::Basic(auth) => write_basic_auth(auth, w)?,
-            }
+            w.write_all(h.1.as_bytes())?;
             write!(w, "\r\n")?;
             if *index == last_index {
                 write!(w, "\r\n")?;
