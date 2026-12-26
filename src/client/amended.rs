@@ -342,8 +342,11 @@ fn encode_location(location: &str) -> Cow<'_, str> {
     }
 
     let mut encoded = String::with_capacity(location.len() + 2 * count);
+    let (prefix, target) = split_authority(location);
+    encoded.push_str(prefix);
+
     let mut in_query = false;
-    for b in location.bytes() {
+    for b in target.bytes() {
         if in_query && b == b' ' {
             encoded.push('+');
         } else if needs_escape(b) {
@@ -356,6 +359,19 @@ fn encode_location(location: &str) -> Cow<'_, str> {
         }
     }
     Cow::Owned(encoded)
+}
+
+// Leave the authority for http::Uri to validate. Escaping a space in a
+// bracketed host could turn an invalid address into an accepted one.
+fn split_authority(location: &str) -> (&str, &str) {
+    let Some((scheme, rest)) = location.split_once("//") else {
+        return ("", location);
+    };
+    if !scheme.is_empty() && (!scheme.ends_with(':') || scheme.contains(['/', '?'])) {
+        return ("", location);
+    }
+    let end = rest.find(['/', '?']).unwrap_or(rest.len());
+    location.split_at(scheme.len() + 2 + end)
 }
 
 fn join_path(base_path: &str, path: &str) -> String {
@@ -552,6 +568,12 @@ mod test {
                 "https://a.test/My%20caf%C3%A9?q=a+b",
             ),
             ("/a b?q=a+b c#ignored", "https://a.test/a%20b?q=a+b+c"),
+            ("//b.test?q=a b", "https://b.test/?q=a+b"),
+            ("/a//b c", "https://a.test/a//b%20c"),
+            (
+                "/?next=https://b.test/a b",
+                "https://a.test/?next=https://b.test/a+b",
+            ),
             ("/start# é", "https://a.test/start"),
         ] {
             assert_eq!(
@@ -565,6 +587,7 @@ mod test {
             "https://é.test/",
             "https://b c.test/",
             "https://[2001: db8::1]/",
+            "//[2001: db8::1]/a b",
         ] {
             assert_eq!(
                 join(base.clone(), bad).unwrap_err(),

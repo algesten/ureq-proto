@@ -33,14 +33,14 @@ impl Call<Redirect> {
             None => return Err(Error::NoLocationHeader),
         };
 
-        // Not to_str(), which is only for ASCII.
-        let location = match std::str::from_utf8(header.as_bytes()) {
+        // HeaderValue::to_str only accepts ASCII. Borrow UTF-8 without copying.
+        let bytes = header.as_bytes();
+        let location = match std::str::from_utf8(bytes) {
             Ok("") => return Ok(None),
             Ok(v) => v,
             Err(_) => {
-                return Err(Error::BadLocationHeader(
-                    String::from_utf8_lossy(header.as_bytes()).to_string(),
-                ));
+                let value = String::from_utf8_lossy(bytes).into_owned();
+                return Err(Error::BadLocationHeader(value));
             }
         };
 
