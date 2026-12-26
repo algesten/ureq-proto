@@ -1,7 +1,7 @@
 use http::{Request, Version, header};
 
 use crate::body::BodyReader;
-use crate::ext::HeaderIterExt;
+use crate::ext::{HeaderIterExt, MethodExt};
 use crate::parser::try_parse_request;
 use crate::util::log_data;
 use crate::{ArrayVec, CloseReason, Error};
@@ -95,22 +95,15 @@ impl Reply<RecvRequest> {
         log_data(&input[..input_used]);
 
         let http10 = request.version() == Version::HTTP_10;
-        let method = request.method();
+        let mut reader = BodyReader::for_request(http10, request.headers())?;
 
-        let reader = BodyReader::for_request(
-            http10,
-            method,
-            self.inner.force_recv_body,
-            request.headers(),
-        )?;
-
-        // RFC 9110 section 9.3.2: request framing is independent of the method. A body
-        // that is ignored because of the method is still on the connection, and must
-        // not be read as the next request.
-        let framed = BodyReader::for_request(http10, method, true, request.headers())?;
-        if framed.has_body() && !reader.has_body() {
+        // RFC 9112 section 9.3: ignoring a framed body leaves unread bytes
+        // that must not be interpreted as the next request.
+        let ignore_body = !request.method().allow_request_body() && !self.inner.force_recv_body;
+        if ignore_body && reader.has_body() {
             self.inner
                 .record_close_reason(CloseReason::UnreadRequestBody);
+            reader = BodyReader::NoBody;
         }
 
         self.inner.state.reader = Some(reader);

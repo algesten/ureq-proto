@@ -260,6 +260,26 @@ fn http10_with_keep_alive_capitalized() {
     assert!(!reply.must_close_connection());
 }
 
+#[test]
+fn close_due_to_body_ignored_by_method() {
+    const BODY: &str = "GET /b HTTP/1.1\r\nhost: evil\r\n\r\n";
+    assert_eq!(BODY.len(), 31);
+
+    for target in ["HEAD /a", "CONNECT a:443"] {
+        for header in ["content-length: 31", "transfer-encoding: chunked"] {
+            let input = format!("{target} HTTP/1.1\r\nhost: a\r\n{header}\r\n\r\n{BODY}");
+            let reply = cleanup_after(&input);
+
+            // The body is still on the connection and must not be read as a request.
+            assert!(reply.must_close_connection(), "{target} {header}");
+            assert_eq!(
+                reply.inner().close_reason.first(),
+                Some(&CloseReason::UnreadRequestBody)
+            );
+        }
+    }
+}
+
 /// Answers one request without touching its body.
 fn cleanup_after(input: &str) -> Reply<Cleanup> {
     let mut reply = Reply::new().unwrap();
@@ -283,26 +303,6 @@ fn cleanup_after(input: &str) -> Reply<Cleanup> {
         panic!("Expected Cleanup state");
     };
     reply
-}
-
-#[test]
-fn close_due_to_body_ignored_by_method() {
-    const BODY: &str = "GET /b HTTP/1.1\r\nhost: evil\r\n\r\n";
-    assert_eq!(BODY.len(), 31);
-
-    for target in ["HEAD /a", "CONNECT a:443"] {
-        for header in ["content-length: 31", "transfer-encoding: chunked"] {
-            let input = format!("{target} HTTP/1.1\r\nhost: a\r\n{header}\r\n\r\n{BODY}");
-            let reply = cleanup_after(&input);
-
-            // The body is still on the connection and must not be read as a request.
-            assert!(reply.must_close_connection(), "{target} {header}");
-            assert_eq!(
-                reply.inner().close_reason.first(),
-                Some(&CloseReason::UnreadRequestBody)
-            );
-        }
-    }
 }
 
 #[test]
