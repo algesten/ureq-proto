@@ -216,95 +216,79 @@ fn last_location_header() {
 }
 
 #[test]
-fn change_redirect_methods() {
-    const METHOD_CHANGES: &[(StatusCode, &[(Method, Option<Method>)])] = &[
-        (
-            StatusCode::FOUND,
-            &[
-                (Method::GET, Some(Method::GET)),
-                (Method::HEAD, Some(Method::HEAD)),
-                (Method::POST, Some(Method::GET)),
-                (Method::PUT, Some(Method::GET)),
-                (Method::PATCH, Some(Method::GET)),
-                (Method::DELETE, Some(Method::GET)),
-                (Method::OPTIONS, Some(Method::GET)),
-                (Method::CONNECT, Some(Method::GET)),
-                (Method::TRACE, Some(Method::GET)),
-                (Method::QUERY, None),
-            ],
-        ),
-        (
-            StatusCode::MOVED_PERMANENTLY,
-            &[
-                (Method::GET, Some(Method::GET)),
-                (Method::HEAD, Some(Method::HEAD)),
-                (Method::POST, Some(Method::GET)),
-                (Method::PUT, Some(Method::GET)),
-                (Method::PATCH, Some(Method::GET)),
-                (Method::DELETE, Some(Method::GET)),
-                (Method::OPTIONS, Some(Method::GET)),
-                (Method::CONNECT, Some(Method::GET)),
-                (Method::TRACE, Some(Method::GET)),
-                (Method::QUERY, None),
-            ],
-        ),
-        (
-            StatusCode::TEMPORARY_REDIRECT,
-            &[
-                (Method::GET, Some(Method::GET)),
-                (Method::HEAD, Some(Method::HEAD)),
-                (Method::POST, None),
-                (Method::PUT, None),
-                (Method::PATCH, None),
-                (Method::DELETE, None),
-                (Method::OPTIONS, Some(Method::OPTIONS)),
-                (Method::CONNECT, Some(Method::CONNECT)),
-                (Method::TRACE, Some(Method::TRACE)),
-                (Method::QUERY, None),
-            ],
-        ),
-        (
-            StatusCode::PERMANENT_REDIRECT,
-            &[
-                (Method::GET, Some(Method::GET)),
-                (Method::HEAD, Some(Method::HEAD)),
-                (Method::POST, None),
-                (Method::PUT, None),
-                (Method::PATCH, None),
-                (Method::DELETE, None),
-                (Method::OPTIONS, Some(Method::OPTIONS)),
-                (Method::CONNECT, Some(Method::CONNECT)),
-                (Method::TRACE, Some(Method::TRACE)),
-                (Method::QUERY, None),
-            ],
-        ),
-        (StatusCode::SEE_OTHER, &[(Method::QUERY, Some(Method::GET))]),
+fn redirect_methods_and_body_headers() {
+    use Outcome::{Get, Keep, Stop};
+
+    enum Outcome {
+        Keep,
+        Get,
+        Stop,
+    }
+
+    // Like curl -L, a form POST becomes a GET without its body headers on
+    // 301/302/303. We also clear explicit body headers on a method change.
+    // Our client cannot replay uploads on 307/308. QUERY follows RFC 10008.
+    let statuses = [301, 302, 303, 307, 308];
+    let cases = [
+        (Method::GET, [Keep, Keep, Keep, Keep, Keep]),
+        (Method::HEAD, [Keep, Keep, Keep, Keep, Keep]),
+        (Method::POST, [Get, Get, Get, Stop, Stop]),
+        (Method::PUT, [Get, Get, Get, Stop, Stop]),
+        (Method::PATCH, [Get, Get, Get, Stop, Stop]),
+        (Method::DELETE, [Get, Get, Get, Stop, Stop]),
+        (Method::OPTIONS, [Get, Get, Get, Keep, Keep]),
+        (Method::CONNECT, [Get, Get, Get, Keep, Keep]),
+        (Method::TRACE, [Get, Get, Get, Keep, Keep]),
+        (Method::QUERY, [Stop, Stop, Get, Stop, Stop]),
     ];
 
-    for (status, methods) in METHOD_CHANGES {
-        for (method_from, method_to) in methods.iter() {
-            let scenario = Scenario::builder()
-                .method(method_from.clone(), "https://a.test")
-                .redirect(*status, "https://b.test")
-                .build();
-
-            let maybe_state = scenario
+    let form = "application/x-www-form-urlencoded";
+    for (method, outcomes) in cases {
+        for (code, outcome) in statuses.into_iter().zip(outcomes) {
+            let status = StatusCode::from_u16(code).unwrap();
+            let mut request = Scenario::builder()
+                .method(method.clone(), "https://a.test")
+                .header("content-type", form)
+                .header("accept", "text/plain");
+            let upload = matches!(
+                method,
+                Method::POST | Method::PUT | Method::PATCH | Method::QUERY
+            );
+            if upload {
+                request = request
+                    .header("expect", "100-continue")
+                    .send_body("a=b", true);
+            }
+            let next = request
+                .redirect(status, "https://b.test")
+                .build()
                 .to_redirect()
                 .as_new_call(RedirectAuthHeaders::Never)
                 .unwrap();
-            if let Some(state) = maybe_state {
-                let inner = state.inner();
-                let method = inner.request.method();
-                assert_eq!(
-                    method,
-                    method_to.clone().unwrap(),
-                    "{} {} -> {:?}",
-                    status,
-                    method_from,
-                    method_to
-                );
-            } else {
-                assert!(method_to.is_none());
+
+            let context = format!("{method} {code}");
+            let (expected_method, content_type) = match outcome {
+                Keep => (&method, Some(form)),
+                Get => (&Method::GET, None),
+                Stop => {
+                    assert!(next.is_none(), "{context}");
+                    continue;
+                }
+            };
+            let call = next.unwrap_or_else(|| panic!("{context} did not redirect"));
+            assert_eq!(call.method(), expected_method, "{context}");
+            let headers = call.proceed().headers_map().unwrap();
+            let actual = headers
+                .get(header::CONTENT_TYPE)
+                .map(|v| v.to_str().unwrap());
+            assert_eq!(actual, content_type, "{context}");
+            assert_eq!(headers[header::ACCEPT], "text/plain", "{context}");
+            for name in [
+                header::CONTENT_LENGTH,
+                header::TRANSFER_ENCODING,
+                header::EXPECT,
+            ] {
+                assert!(!headers.contains_key(&name), "{context} retained {name}");
             }
         }
     }
@@ -513,6 +497,122 @@ fn dont_keep_content_length() {
             GET /bar HTTP/1.1\r\n\
             host: b.test\r\n\
             x-my: ya\r\n\
+            \r\n";
+    assert_eq!(o[..n].as_str(), cmp);
+}
+
+#[test]
+fn dont_keep_body_headers_when_method_changes() {
+    let scenario = Scenario::builder()
+        .post("https://a.test/foo")
+        .header("content-encoding", "gzip")
+        .header("content-language", "en")
+        .header("content-location", "/foo")
+        .header("content-type", "application/json")
+        .header("expect", "100-continue")
+        .header("transfer-encoding", "chunked")
+        .header("x-my", "ya")
+        .redirect(StatusCode::FOUND, "https://b.test/bar")
+        .build();
+
+    let mut call = scenario
+        .to_redirect()
+        .as_new_call(RedirectAuthHeaders::Never)
+        .unwrap()
+        .unwrap()
+        .proceed();
+
+    let mut o = vec![0; 1024];
+
+    let n = call.write(&mut o).unwrap();
+
+    let cmp = "\
+            GET /bar HTTP/1.1\r\n\
+            host: b.test\r\n\
+            x-my: ya\r\n\
+            \r\n";
+    assert_eq!(o[..n].as_str(), cmp);
+}
+
+#[test]
+fn dont_keep_upload_digests_or_last_modified_on_see_other() {
+    let digest = "sha-256=:ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=:";
+    let scenario = Scenario::builder()
+        .put("https://a.test/file")
+        .header(
+            "digest",
+            "SHA-256=ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=",
+        )
+        .header("content-digest", digest)
+        .header("repr-digest", digest)
+        .header("last-modified", "Wed, 21 Oct 2015 07:28:00 GMT")
+        .send_body("abc", false)
+        .redirect(StatusCode::SEE_OTHER, "/receipt")
+        .build();
+
+    let mut call = scenario
+        .to_redirect()
+        .as_new_call(RedirectAuthHeaders::Never)
+        .unwrap()
+        .unwrap()
+        .proceed();
+
+    let mut o = [0; 1024];
+    let n = call.write(&mut o).unwrap();
+    assert_eq!(
+        o[..n].as_str(),
+        "GET /receipt HTTP/1.1\r\nhost: a.test\r\n\r\n"
+    );
+}
+
+#[test]
+fn dont_keep_partial_upload_range_or_trailer_on_see_other() {
+    let scenario = Scenario::builder()
+        .put("https://a.test/file")
+        .header("content-range", "bytes 0-2/9")
+        .header("trailer", "Content-Digest")
+        .send_body("abc", true)
+        .redirect(StatusCode::SEE_OTHER, "/receipt")
+        .build();
+
+    let mut call = scenario
+        .to_redirect()
+        .as_new_call(RedirectAuthHeaders::Never)
+        .unwrap()
+        .unwrap()
+        .proceed();
+
+    let mut o = [0; 1024];
+    let n = call.write(&mut o).unwrap();
+    assert_eq!(
+        o[..n].as_str(),
+        "GET /receipt HTTP/1.1\r\nhost: a.test\r\n\r\n"
+    );
+}
+
+#[test]
+fn keep_content_type_when_method_is_retained() {
+    let scenario = Scenario::builder()
+        .get("https://a.test/foo")
+        .header("content-type", "application/json")
+        .redirect(StatusCode::FOUND, "https://b.test/bar")
+        .build();
+
+    let mut call = scenario
+        .to_redirect()
+        .as_new_call(RedirectAuthHeaders::Never)
+        .unwrap()
+        .unwrap()
+        .proceed();
+
+    let mut o = vec![0; 1024];
+
+    let n = call.write(&mut o).unwrap();
+
+    let cmp = "\
+            GET /bar HTTP/1.1\r\n\
+            host: b.test\r\n\
+            content-type: application/json\r\n\
             \r\n";
     assert_eq!(o[..n].as_str(), cmp);
 }
