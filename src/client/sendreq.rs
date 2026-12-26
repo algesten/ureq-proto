@@ -144,6 +144,10 @@ impl Call<SendRequest> {
                 if auth.userinfo().is_some() && !info.req_auth_header {
                     let user = auth.username().unwrap_or_default();
                     let pass = auth.password().unwrap_or_default();
+
+                    // Credentials are converted into another representation for Basic auth.
+                    // Decode URI escapes before Base64-encoding the username and password.
+                    // The path and query remain URI components and keep their escapes.
                     let mut creds = Vec::with_capacity(user.len() + 1 + pass.len());
                     decode_userinfo(user, &mut creds);
                     creds.push(b':');
