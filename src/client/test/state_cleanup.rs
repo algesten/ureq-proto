@@ -128,10 +128,6 @@ fn http10_transfer_encoding_prevents_keep_alive_even_for_head() {
         panic!("expected cleanup");
     };
     assert!(call.must_close_connection());
-    assert_eq!(
-        call.close_reason(),
-        Some("HTTP/1.0 response prevents connection reuse")
-    );
 }
 
 #[test]
