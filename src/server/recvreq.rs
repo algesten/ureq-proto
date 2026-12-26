@@ -1,7 +1,7 @@
 use http::{Request, Version, header};
 
 use crate::body::BodyReader;
-use crate::ext::{HeaderIterExt, MethodExt};
+use crate::ext::HeaderIterExt;
 use crate::parser::try_parse_request;
 use crate::util::log_data;
 use crate::{ArrayVec, CloseReason, Error};
@@ -104,8 +104,7 @@ impl Reply<RecvRequest> {
             request.headers(),
         )?;
 
-        let ignore_body = !method.allow_request_body() && !self.inner.force_recv_body;
-        if ignore_body && BodyReader::did_declare_body(request.headers()) {
+        if !reader.has_body() && reader.did_declare_body() {
             self.inner
                 .record_close_reason(CloseReason::UnreadRequestBody);
         }
