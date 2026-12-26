@@ -85,7 +85,7 @@ impl Call<RecvResponse> {
         let close_reasons = &mut self.inner.close_reason;
         if has_close {
             close_reasons.push(CloseReason::ServerConnectionClose);
-        } else if is_http10 && !has_keep_alive && close_reasons.is_empty() {
+        } else if is_http10 && !has_keep_alive {
             close_reasons.push(CloseReason::Http10DefaultClose);
         }
 
