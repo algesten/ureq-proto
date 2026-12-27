@@ -326,3 +326,22 @@ fn chunked_finish_waits_for_output_capacity() {
 
     let _cleanup = scenario.proceed();
 }
+
+#[test]
+fn chunked_write_does_not_end_body_when_output_is_full() {
+    let mut scenario = Scenario::builder()
+        .get("/path")
+        .response(
+            http::Response::builder()
+                .header("transfer-encoding", "chunked")
+                .body(())
+                .unwrap(),
+        )
+        .build()
+        .to_send_body();
+
+    // 5 bytes only fit the terminating chunk, which must not be written while there is input.
+    let mut output = [0; 5];
+    assert_eq!(scenario.write(b"hello", &mut output).unwrap(), (0, 0));
+    assert!(!scenario.is_finished());
+}

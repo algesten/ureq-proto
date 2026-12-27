@@ -125,6 +125,26 @@ fn write_with_chunked() {
 }
 
 #[test]
+fn chunked_write_does_not_end_body_when_output_is_full() {
+    let mut call = Scenario::builder()
+        .post("https://q.test")
+        .build()
+        .to_send_body();
+
+    // 5 bytes only fit the terminating chunk, which must not be written while there is input.
+    let mut output = [0; 5];
+    assert_eq!(call.write(b"hello", &mut output).unwrap(), (0, 0));
+
+    // One full chunk leaves 5 bytes of output.
+    let input = vec![b'x'; 10 * 1024 + 1];
+    let mut output = vec![0; 10 * 1024 + 8 + 5];
+    let (input_used, output_used) = call.write(&input, &mut output).unwrap();
+    assert_eq!((input_used, output_used), (10 * 1024, 10 * 1024 + 8));
+
+    assert!(!call.can_proceed());
+}
+
+#[test]
 fn send_body_despite_method() {
     let scenario = Scenario::builder()
         .delete("https://q.test")
