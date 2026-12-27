@@ -265,7 +265,7 @@ impl AmendedRequest {
             BodyWriter::new_sized(n)
         } else if v == Version::HTTP_10 && wanted_mode.is_chunked() {
             // HTTP/1.0 has no chunked. Like curl, the user can set it, but we don't choose it.
-            return Err(Error::TransferEncodingInHttp10);
+            return Err(Error::MissingBodyHeaderInHttp10);
         } else {
             wanted_mode
         };

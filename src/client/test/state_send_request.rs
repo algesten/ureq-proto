@@ -69,7 +69,7 @@ fn http10_does_not_choose_chunked() {
     let mut call = Call::new(request).unwrap().proceed();
 
     let err = call.write(&mut [0; 1024]).unwrap_err();
-    assert_eq!(err, Error::TransferEncodingInHttp10);
+    assert_eq!(err, Error::MissingBodyHeaderInHttp10);
 }
 
 #[test]
