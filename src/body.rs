@@ -228,6 +228,11 @@ fn write_chunk(input: &[u8], input_used: &mut usize, w: &mut Writer, max_chunk: 
 
     let to_write = input.len().min(max_chunk).min(available);
 
+    // we don't want to write 0 since that indicates end-of-body.
+    if to_write == 0 {
+        return false;
+    }
+
     let success = w.try_write(|w| {
         // chunk length
         write!(w, "{:0x?}\r\n", to_write)?;
