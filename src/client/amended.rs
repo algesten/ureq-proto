@@ -28,6 +28,7 @@ use crate::ext::{MethodExt, SchemeExt};
 /// 4.  `Content-Length` header. When sending non chunked transfer bodies (and not HTTP/1.0
 ///     which closes the connection).
 /// 5.  `Transfer-Encoding: chunked` header when the content length for a body is unknown.
+///     Never added for HTTP/1.0, where the user must set a body header.
 /// 6.  `Content-Encoding` header to indicate on-the-wire compression. The compression itself
 ///     is out of scope, but the user must be able to set it.
 /// 7.  `User-Agent` header.
@@ -262,6 +263,9 @@ impl AmendedRequest {
             BodyWriter::new_chunked()
         } else if let Some(n) = content_length {
             BodyWriter::new_sized(n)
+        } else if v == Version::HTTP_10 && wanted_mode.is_chunked() {
+            // HTTP/1.0 has no chunked. The user can set it, but we don't choose it.
+            return Err(Error::TransferEncodingInHttp10);
         } else {
             wanted_mode
         };
