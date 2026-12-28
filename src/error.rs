@@ -18,6 +18,7 @@ pub enum Error {
     ConflictingBodyHeaders,
     BadTransferEncodingHeader,
     TransferEncodingInHttp10,
+    MissingBodyHeaderInHttp10,
     UnsupportedTransferCoding,
     OutputOverflow,
     ChunkLenNotAscii,
@@ -66,6 +67,10 @@ impl fmt::Display for Error {
             Error::TransferEncodingInHttp10 => {
                 write!(f, "HTTP/1.0 request contains transfer-encoding")
             }
+            Error::MissingBodyHeaderInHttp10 => write!(
+                f,
+                "HTTP/1.0 request body needs a content-length or transfer-encoding header"
+            ),
             Error::UnsupportedTransferCoding => {
                 write!(
                     f,

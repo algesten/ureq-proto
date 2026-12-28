@@ -3,7 +3,7 @@ use crate::client::Call;
 use crate::client::SendRequestResult;
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
-use http::{Method, Request};
+use http::{Method, Request, Version};
 
 use super::TestSliceExt;
 use super::scenario::Scenario;
@@ -57,6 +57,36 @@ fn proceed_without_body() {
     match call.proceed() {
         Ok(Some(SendRequestResult::RecvResponse(_))) => {}
         _ => panic!("Mehod without body should result in RecvResponse"),
+    }
+}
+
+#[test]
+fn http10_does_not_choose_chunked() {
+    let request = Request::post("https://q.test")
+        .version(Version::HTTP_10)
+        .body(())
+        .unwrap();
+    let mut call = Call::new(request).unwrap().proceed();
+
+    let err = call.write(&mut [0; 1024]).unwrap_err();
+    assert_eq!(err, Error::MissingBodyHeaderInHttp10);
+}
+
+#[test]
+fn http10_keeps_body_headers_set_by_user() {
+    for (name, value) in [("transfer-encoding", "chunked"), ("content-length", "5")] {
+        let request = Request::post("https://q.test")
+            .version(Version::HTTP_10)
+            .header(name, value)
+            .body(())
+            .unwrap();
+        let mut call = Call::new(request).unwrap().proceed();
+
+        let mut output = [0; 1024];
+        let n = call.write(&mut output).unwrap();
+
+        let expected = format!("POST / HTTP/1.0\r\nhost: q.test\r\n{name}: {value}\r\n\r\n");
+        assert_eq!(output[..n].as_str(), expected);
     }
 }
 

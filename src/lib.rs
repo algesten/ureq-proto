@@ -16,6 +16,14 @@
 //! * Request routing
 //! * Body data transformations (charset, compression etc)
 //!
+//! # HTTP/1.1 and HTTP/1.0
+//!
+//! The goal is spec compliance with HTTP/1.1.
+//!
+//! HTTP before 1.1 was the wild west, so for HTTP/1.0 we are tolerant. We should not
+//! create incorrect HTTP/1.0 out of the box, but we do little to uphold it if the user
+//! wants to break it.
+//!
 //! # The http crate
 //!
 //! Based on the [http crate](https://crates.io/crates/http) - a unified HTTP API for Rust.
