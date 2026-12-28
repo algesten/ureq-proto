@@ -152,6 +152,9 @@ impl Call<SendRequest> {
                     .request
                     .set_header(header::HOST, auth.clone().as_str())?;
             }
+        } else if self.inner.request.method() == Method::CONNECT {
+            // The authority is the request target, so there is nothing to send without it.
+            return Err(Error::MissingAuthority);
         }
 
         if !info.req_body_header && info.body_mode.has_body() {

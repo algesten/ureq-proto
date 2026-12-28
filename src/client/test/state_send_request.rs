@@ -228,6 +228,23 @@ fn userinfo_is_percent_decoded() {
 }
 
 #[test]
+fn connect_without_authority_is_an_error() {
+    for uri in ["/x", "*"] {
+        // A Host header does not replace the authority.
+        for host in [None, Some("q.test:443")] {
+            let mut request = Request::connect(uri);
+            if let Some(host) = host {
+                request = request.header("host", host);
+            }
+            let mut call = Call::new(request.body(()).unwrap()).unwrap().proceed();
+
+            let err = call.write(&mut [0; 1024]).unwrap_err();
+            assert_eq!(err, Error::MissingAuthority, "{uri} {host:?}");
+        }
+    }
+}
+
+#[test]
 fn absolute_form_does_not_apply_to_connect() {
     let request = Request::builder()
         .method(Method::CONNECT)
