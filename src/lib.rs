@@ -21,7 +21,8 @@
 //! The goal is spec compliance with HTTP/1.1.
 //!
 //! HTTP before 1.1 was the wild west, so for HTTP/1.0 we are tolerant. We should not
-//! create incorrect HTTP/1.0 out of the box, but we do little to uphold it.
+//! create incorrect HTTP/1.0 out of the box, but we do little to uphold it if the user
+//! wants to break it.
 //!
 //! # The http crate
 //!
