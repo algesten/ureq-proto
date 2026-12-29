@@ -299,7 +299,7 @@ impl ScenarioBuilder<WithReq> {
     pub fn redirect(self, status: StatusCode, location: &str) -> ScenarioBuilder<WithRes> {
         let r = Response::builder()
             .status(status)
-            .header("location", location)
+            .header("location", location.as_bytes())
             .header("content-length", "0")
             .body(())
             .unwrap();
