@@ -8,7 +8,7 @@
 use http::{Request, Response, Version};
 
 use crate::server::state::Cleanup;
-use crate::server::{Reply, SendResponseResult};
+use crate::server::{RecvRequestResult, Reply, SendResponseResult};
 
 use super::scenario::Scenario;
 
@@ -311,4 +311,94 @@ fn close_delimited_response_preserves_other_connection_tokens() {
     assert!(ex.head.contains("connection: upgrade\r\n"));
     assert!(ex.head.contains("connection: other\r\n"));
     assert!(!ex.head.to_ascii_lowercase().contains("keep-alive"));
+}
+
+#[test]
+fn keep_alive_chunked_request_closes() {
+    let raw = b"POST /path HTTP/1.0\r\n\
+        connection: keep-alive\r\n\
+        transfer-encoding: chunked\r\n\
+        \r\n";
+    let mut reply = Reply::new().unwrap();
+    let (used, req) = reply.try_request(raw).unwrap();
+    assert_eq!(used, raw.len());
+    assert!(req.is_some());
+
+    let RecvRequestResult::RecvBody(mut reply) = reply.proceed().unwrap() else {
+        panic!("expected RecvBody");
+    };
+    let mut body_buf = vec![0; 16];
+    let (in_used, out_used) = reply
+        .read(b"5\r\nhello\r\n0\r\n\r\n", &mut body_buf)
+        .unwrap();
+    assert_eq!(in_used, 15);
+    assert_eq!(&body_buf[..out_used], b"hello");
+    assert!(reply.is_ended());
+
+    let response = Response::builder()
+        .status(200)
+        .header("content-length", "5")
+        .header("connection", "keep-alive")
+        .body(())
+        .unwrap();
+    let mut reply = reply.proceed().unwrap().provide(response).unwrap();
+
+    let mut output = vec![0; 1024];
+    let n = reply.write(&mut output).unwrap();
+    let head = String::from_utf8(output[..n].to_vec()).unwrap();
+    assert!(reply.is_finished());
+    assert!(!head.to_ascii_lowercase().contains("keep-alive"));
+
+    let SendResponseResult::SendBody(mut reply) = reply.proceed() else {
+        panic!("expected SendBody");
+    };
+    let (in_used, out_used) = reply.write(b"hello", &mut output).unwrap();
+    assert_eq!(in_used, 5);
+    assert_eq!(&output[..out_used], b"hello");
+    let (in_used, out_used) = reply.write(&[], &mut output).unwrap();
+    assert_eq!(in_used, 0);
+    assert_eq!(out_used, 0);
+    assert!(reply.is_finished());
+
+    let reply = reply.proceed();
+    assert!(reply.must_close_connection());
+    assert_eq!(
+        reply.close_reason(),
+        Some("client sent HTTP/1.0 with transfer-encoding")
+    );
+
+    // Same request with HTTP/1.1 (without connection headers) does not have to close.
+    let raw11 = b"POST /path HTTP/1.1\r\n\
+        host: example.com\r\n\
+        transfer-encoding: chunked\r\n\
+        \r\n";
+    let mut reply = Reply::new().unwrap();
+    let (used, req) = reply.try_request(raw11).unwrap();
+    assert_eq!(used, raw11.len());
+    assert!(req.is_some());
+
+    let RecvRequestResult::RecvBody(mut reply) = reply.proceed().unwrap() else {
+        panic!("expected RecvBody");
+    };
+    reply
+        .read(b"5\r\nhello\r\n0\r\n\r\n", &mut body_buf)
+        .unwrap();
+    assert!(reply.is_ended());
+
+    let response = Response::builder()
+        .status(200)
+        .header("content-length", "5")
+        .body(())
+        .unwrap();
+    let mut reply = reply.proceed().unwrap().provide(response).unwrap();
+    reply.write(&mut output).unwrap();
+
+    let SendResponseResult::SendBody(mut reply) = reply.proceed() else {
+        panic!("expected SendBody");
+    };
+    reply.write(b"hello", &mut output).unwrap();
+    reply.write(&[], &mut output).unwrap();
+
+    let reply = reply.proceed();
+    assert!(!reply.must_close_connection());
 }

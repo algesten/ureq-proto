@@ -379,17 +379,28 @@ fn malformed_unsupported_coding_is_bad_header() {
 }
 
 #[test]
-fn http10_request_transfer_encoding_is_rejected() {
+fn http10_chunked_request_is_decoded() {
     for headers in [
         "transfer-encoding: chunked\r\n",
         "transfer-encoding: chunked\r\nconnection: keep-alive\r\n",
-        "transfer-encoding: chunked\r\ncontent-length: 5\r\n",
     ] {
-        assert_eq!(
-            request_error("POST", "HTTP/1.0", headers),
-            Some(Error::TransferEncodingInHttp10),
-            "{headers}"
-        );
+        let input = format!("POST /path HTTP/1.0\r\n{headers}\r\n");
+        let mut reply = Reply::new().unwrap();
+        let (used, request) = reply.try_request(input.as_bytes()).unwrap();
+        assert_eq!(used, input.len(), "{headers}");
+        assert!(request.is_some(), "{headers}");
+
+        let Some(RecvRequestResult::RecvBody(mut reply)) = reply.proceed() else {
+            panic!("Expected RecvBody state for {headers}");
+        };
+        assert_eq!(reply.body_mode(), crate::BodyMode::Chunked, "{headers}");
+
+        let mut output = vec![0; 16];
+        let chunked = b"5\r\nhello\r\n0\r\n\r\n";
+        let (input_used, output_used) = reply.read(chunked, &mut output).unwrap();
+        assert_eq!(input_used, chunked.len(), "{headers}");
+        assert_eq!(&output[..output_used], b"hello", "{headers}");
+        assert!(reply.is_ended(), "{headers}");
     }
 }
 
@@ -426,13 +437,27 @@ fn transfer_encoding_and_content_length_conflict_even_for_invalid_codings() {
 }
 
 #[test]
-fn http10_rejects_every_transfer_encoding() {
-    for coding in ["gzip", "gzip, chunked", "chunked, gzip", ""] {
+fn http10_transfer_encoding_errors_match_http11() {
+    assert_eq!(
+        request_error(
+            "POST",
+            "HTTP/1.0",
+            "transfer-encoding: chunked\r\ncontent-length: 5\r\n",
+        ),
+        Some(Error::ConflictingBodyHeaders)
+    );
+
+    for coding in ["gzip", "chunked, gzip", ""] {
         let headers = format!("transfer-encoding: {coding}\r\n");
         assert_eq!(
             request_error("POST", "HTTP/1.0", &headers),
-            Some(Error::TransferEncodingInHttp10),
+            Some(Error::BadTransferEncodingHeader),
             "{coding:?}"
         );
     }
+
+    assert_eq!(
+        request_error("POST", "HTTP/1.0", "transfer-encoding: gzip, chunked\r\n"),
+        Some(Error::UnsupportedTransferCoding)
+    );
 }
