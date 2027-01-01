@@ -1,5 +1,5 @@
 use crate::body::BodyReader;
-use crate::{BodyMode, Error};
+use crate::{BodyMode, CloseReason, Error};
 
 use super::state::RecvBody;
 use super::{Call, RecvBodyResult};
@@ -75,7 +75,8 @@ impl Call<RecvBody> {
     /// However there are cases where the server abruptly does a `FIN` after sending `0\r\n`.
     /// This means we still got the entire response body, and could use it, but not reuse the connection.
     ///
-    /// This returns true as soon as we got the `0\r\n`.
+    /// This returns true as soon as we got the `0\r\n`. From then on, `proceed()` works without
+    /// the final `\r\n`, but the connection must close.
     pub fn is_ended_chunked(&self) -> bool {
         let rbm = self.inner.state.reader.as_ref().unwrap();
         rbm.is_ended_chunked()
@@ -93,10 +94,17 @@ impl Call<RecvBody> {
     /// Proceed to the next state.
     ///
     /// Returns `None` if we are not fully received the body. It is guaranteed that if `can_proceed()`
-    /// returns `true`, this will return `Some`.
-    pub fn proceed(self) -> Option<RecvBodyResult> {
+    /// returns `true`, this will return `Some`. It also returns `Some` if `is_ended_chunked()`
+    /// returns `true`. If the final `\r\n` is missing then, the connection must close.
+    pub fn proceed(mut self) -> Option<RecvBodyResult> {
         if !self.can_proceed() {
-            return None;
+            if !self.is_ended_chunked() {
+                return None;
+            }
+            // The final \r\n might still arrive, so the connection can't be reused.
+            self.inner
+                .close_reason
+                .push(CloseReason::UnfinishedChunkedBody);
         }
 
         Some(if self.inner.is_redirect() {

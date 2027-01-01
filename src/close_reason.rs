@@ -45,6 +45,9 @@ pub enum CloseReason {
     /// See [RFC 9112 §6.3](https://www.rfc-editor.org/rfc/rfc9112#section-6.3).
     CloseDelimitedBody,
 
+    /// Server closed after the last chunk `0\r\n`, without the final `\r\n`.
+    UnfinishedChunkedBody,
+
     /// Server responded before receiving the entire request body.
     UnreadRequestBody,
 }
@@ -61,6 +64,7 @@ impl CloseReason {
             CloseReason::ProtocolSwitch => "protocol switched via 101",
             CloseReason::ConnectTunnel => "protocol switched via CONNECT",
             CloseReason::CloseDelimitedBody => "response body is close delimited",
+            CloseReason::UnfinishedChunkedBody => "chunked response body lacks the final CRLF",
         }
     }
 }

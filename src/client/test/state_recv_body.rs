@@ -1,6 +1,7 @@
 use http::Response;
 
 use crate::CloseReason;
+use crate::client::RecvBodyResult;
 use crate::client::test::TestSliceExt;
 
 use super::scenario::Scenario;
@@ -165,4 +166,43 @@ fn recv_body_content_length() {
     assert_eq!(output_used, 2);
     assert_eq!(output[..output_used].as_str(), "lo");
     assert!(call.can_proceed());
+}
+
+#[test]
+fn recv_body_chunked_without_final_crlf() {
+    let proceed = |status: u16, input: &[u8]| {
+        let scenario = Scenario::builder()
+            .get("https://q.test")
+            .response(
+                Response::builder()
+                    .status(status)
+                    .header("location", "/next")
+                    .header("transfer-encoding", "chunked")
+                    .body(())
+                    .unwrap(),
+            )
+            .build();
+        let mut call = scenario.to_recv_body();
+        assert_eq!(call.read(input, &mut [0; 16]).unwrap(), (input.len(), 2));
+        call.proceed()
+    };
+
+    // The last chunk is missing.
+    assert!(proceed(302, b"2\r\nOK\r\n").is_none());
+
+    let Some(RecvBodyResult::Redirect(call)) = proceed(302, b"2\r\nOK\r\n0\r\n") else {
+        panic!("expected a redirect");
+    };
+    assert!(call.must_close_connection());
+
+    let Some(RecvBodyResult::Cleanup(call)) = proceed(200, b"2\r\nOK\r\n0\r\n") else {
+        panic!("expected cleanup");
+    };
+    assert!(call.must_close_connection());
+
+    // A complete body leaves the connection open.
+    let Some(RecvBodyResult::Redirect(call)) = proceed(302, b"2\r\nOK\r\n0\r\n\r\n") else {
+        panic!("expected a redirect");
+    };
+    assert!(!call.must_close_connection());
 }
