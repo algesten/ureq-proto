@@ -304,7 +304,6 @@ impl BodyReader {
 
     #[cfg(feature = "server")]
     pub fn for_request(
-        http10: bool,
         method: &Method,
         force_send: bool,
         headers: &HeaderMap,
@@ -314,11 +313,6 @@ impl BodyReader {
 
         // Validate framing even when the method makes us ignore the body.
         let has_transfer_encoding = headers.contains_key(header::TRANSFER_ENCODING);
-
-        if has_transfer_encoding && http10 {
-            // RFC 9112 section 6.1: Transfer-Encoding in HTTP/1.0 is faulty framing.
-            return Err(Error::TransferEncodingInHttp10);
-        }
 
         // RFC 9112 section 6.3: a request with both Transfer-Encoding and
         // Content-Length may be an attempt at request smuggling. Reject it
@@ -986,8 +980,7 @@ mod transfer_encoding_tests {
         ] {
             let headers = transfer_encoding(values);
             assert_eq!(
-                BodyReader::for_request(false, &Method::POST, false, &headers, &mut false)
-                    .unwrap_err(),
+                BodyReader::for_request(&Method::POST, false, &headers, &mut false).unwrap_err(),
                 err,
                 "{values:?}"
             );

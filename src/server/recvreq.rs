@@ -69,6 +69,12 @@ impl Reply<RecvRequest> {
                 .record_close_reason(CloseReason::CloseDelimitedBody);
         }
 
+        if is_http10 && headers.contains_key(header::TRANSFER_ENCODING) {
+            // RFC 9112 section 6.1: faulty framing, close even with keep-alive.
+            self.inner
+                .record_close_reason(CloseReason::Http10TransferEncoding);
+        }
+
         if is_conn_close {
             self.inner
                 .record_close_reason(CloseReason::ClientConnectionClose);
@@ -94,12 +100,10 @@ impl Reply<RecvRequest> {
 
         log_data(&input[..input_used]);
 
-        let http10 = request.version() == Version::HTTP_10;
         let method = request.method();
 
         let mut did_declare = false;
         let reader = BodyReader::for_request(
-            http10,
             method,
             self.inner.force_recv_body,
             request.headers(),

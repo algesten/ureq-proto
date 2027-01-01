@@ -15,6 +15,10 @@ pub enum CloseReason {
     /// See [RFC 9112 §9.3](https://www.rfc-editor.org/rfc/rfc9112#section-9.3).
     Http10DefaultClose,
 
+    /// HTTP/1.0 request contains Transfer-Encoding.
+    /// See [RFC 9112 §6.1](https://www.rfc-editor.org/rfc/rfc9112#section-6.1).
+    Http10TransferEncoding,
+
     /// When doing expect-100 the server sent _some other response_.
     ///
     /// For expect-100, the only options for a server response are:
@@ -52,6 +56,7 @@ impl CloseReason {
             CloseReason::ClientConnectionClose => "client sent Connection: close",
             CloseReason::ServerConnectionClose => "server sent Connection: close",
             CloseReason::Http10DefaultClose => "server sent HTTP/1.0 without keep-alive",
+            CloseReason::Http10TransferEncoding => "client sent HTTP/1.0 with transfer-encoding",
             CloseReason::Not100Continue => "non-100 response before body",
             CloseReason::ProtocolSwitch => "protocol switched via 101",
             CloseReason::ConnectTunnel => "protocol switched via CONNECT",
