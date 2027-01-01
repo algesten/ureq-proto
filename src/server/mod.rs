@@ -11,8 +11,9 @@
 //!
 //! * **RecvRequest** - Receive the request, which is the method, path,
 //!   version and the request headers
-//! * **Send100** - If there is an `Expect: 100-continue` header, the
-//!   server should send a 100 Continue response before receiving the body
+//! * **Send100** - If an HTTP/1.1 request with a body has an `Expect: 100-continue`
+//!   header, the server accepts it with a 100 Continue response, or rejects it,
+//!   before receiving the body
 //! * **RecvBody** - Receive the request body
 //!   Use `abandon()` to respond before the body ends, closing the connection.
 //! * **ProvideResponse** - Prepare a response to the request
