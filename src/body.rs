@@ -503,6 +503,14 @@ impl BodyReader {
         }
     }
 
+    #[cfg(feature = "client")]
+    pub fn is_ending_chunked(&self) -> bool {
+        match self {
+            BodyReader::Chunked(v) => v.is_ending(),
+            _ => false,
+        }
+    }
+
     pub(crate) fn is_on_chunk_boundary(&self) -> bool {
         match self {
             BodyReader::NoBody => false,

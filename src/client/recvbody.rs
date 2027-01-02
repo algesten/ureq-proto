@@ -1,5 +1,5 @@
 use crate::body::BodyReader;
-use crate::{BodyMode, Error};
+use crate::{BodyMode, CloseReason, Error};
 
 use super::state::RecvBody;
 use super::{Call, RecvBodyResult};
@@ -53,8 +53,11 @@ impl Call<RecvBody> {
     }
 
     /// Check if the response body has been fully received.
+    ///
+    /// For a chunked body, this returns `true` as soon as we got the `0\r\n`. To reuse the
+    /// connection, keep reading while `is_ending_chunked()` returns `true`.
     pub fn can_proceed(&self) -> bool {
-        self.is_ended() || self.is_close_delimited()
+        self.is_ended() || self.is_ending_chunked() || self.is_close_delimited()
     }
 
     /// Tell if the response is over
@@ -81,6 +84,15 @@ impl Call<RecvBody> {
         rbm.is_ended_chunked()
     }
 
+    /// Tell if we got the end chunk `0\r\n`, but not yet the final `\r\n`.
+    ///
+    /// The response body is complete. Calling `proceed()` in this state forces the connection
+    /// to close, since the final `\r\n` might still arrive.
+    pub fn is_ending_chunked(&self) -> bool {
+        let rbm = self.inner.state.reader.as_ref().unwrap();
+        rbm.is_ending_chunked()
+    }
+
     /// Tell if response body is closed delimited
     ///
     /// HTTP/1.0 does not have `content-length` to serialize many requests over the same
@@ -94,9 +106,18 @@ impl Call<RecvBody> {
     ///
     /// Returns `None` if we are not fully received the body. It is guaranteed that if `can_proceed()`
     /// returns `true`, this will return `Some`.
-    pub fn proceed(self) -> Option<RecvBodyResult> {
+    ///
+    /// If `is_ending_chunked()` returns `true`, the connection must close.
+    pub fn proceed(mut self) -> Option<RecvBodyResult> {
         if !self.can_proceed() {
             return None;
+        }
+
+        if self.is_ending_chunked() {
+            // The final \r\n might still arrive, so the connection can't be reused.
+            self.inner
+                .close_reason
+                .push(CloseReason::UnfinishedChunkedBody);
         }
 
         Some(if self.inner.is_redirect() {

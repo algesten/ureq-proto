@@ -1,6 +1,7 @@
 use http::Response;
 
 use crate::CloseReason;
+use crate::client::RecvBodyResult;
 use crate::client::test::TestSliceExt;
 
 use super::scenario::Scenario;
@@ -165,4 +166,65 @@ fn recv_body_content_length() {
     assert_eq!(output_used, 2);
     assert_eq!(output[..output_used].as_str(), "lo");
     assert!(call.can_proceed());
+}
+
+#[test]
+fn recv_body_chunked_without_final_crlf() {
+    // (input, is_ending_chunked, is_ended_chunked, can_proceed)
+    let cases: [(&[u8], bool, bool, bool); 3] = [
+        (b"2\r\nOK\r\n", false, false, false),
+        (b"2\r\nOK\r\n0\r\n", true, true, true),
+        (b"2\r\nOK\r\n0\r\n\r\n", false, true, true),
+    ];
+
+    for status in [200, 302] {
+        for (input, is_ending, is_ended, can_proceed) in cases {
+            let mut call = chunked_response(status).to_recv_body();
+            assert_eq!(call.read(input, &mut [0; 16]).unwrap(), (input.len(), 2));
+            assert_eq!(call.is_ending_chunked(), is_ending);
+            assert_eq!(call.is_ended_chunked(), is_ended);
+            assert_eq!(call.can_proceed(), can_proceed);
+
+            // (is redirect, must close)
+            let result = call.proceed().map(|result| match result {
+                RecvBodyResult::Redirect(call) => (true, call.must_close_connection()),
+                RecvBodyResult::Cleanup(call) => (false, call.must_close_connection()),
+            });
+            assert_eq!(result, can_proceed.then_some((status == 302, is_ending)));
+        }
+    }
+}
+
+#[test]
+fn recv_body_chunked_final_crlf_in_separate_read() {
+    let mut call = chunked_response(200).to_recv_body();
+    let mut output = [0; 16];
+
+    assert_eq!(
+        call.read(b"2\r\nOK\r\n0\r\n", &mut output).unwrap(),
+        (10, 2)
+    );
+    assert!(call.is_ending_chunked());
+
+    assert_eq!(call.read(b"\r\n", &mut output).unwrap(), (2, 0));
+    assert!(!call.is_ending_chunked());
+
+    let Some(RecvBodyResult::Cleanup(call)) = call.proceed() else {
+        panic!("expected cleanup");
+    };
+    assert!(!call.must_close_connection());
+}
+
+fn chunked_response(status: u16) -> Scenario {
+    Scenario::builder()
+        .get("https://q.test")
+        .response(
+            Response::builder()
+                .status(status)
+                .header("location", "/next")
+                .header("transfer-encoding", "chunked")
+                .body(())
+                .unwrap(),
+        )
+        .build()
 }
