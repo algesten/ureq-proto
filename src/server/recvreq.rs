@@ -55,7 +55,6 @@ impl Reply<RecvRequest> {
         };
 
         self.inner.method = Some(request.method().clone());
-        self.inner.expect_100 = request.headers().iter().has_expect_100();
 
         let headers = request.headers();
         let is_http10 = request.version() == Version::HTTP_10;
@@ -63,6 +62,8 @@ impl Reply<RecvRequest> {
         let is_conn_close = headers.iter().has(header::CONNECTION, "close");
 
         self.inner.http10 = is_http10;
+        // RFC 9110 section 10.1.1: ignore 100-continue in HTTP/1.0.
+        self.inner.expect_100 = !is_http10 && headers.iter().has_expect_100();
 
         if is_http10 && !is_keep_alive {
             self.inner
@@ -149,7 +150,7 @@ impl Reply<RecvRequest> {
     /// `can_proceed()` returns true, this will return `Some`.
     ///
     /// Returns one of the following variants of `RecvRequestResult`:
-    /// - `Send100` if the request included an "Expect: 100-continue" header
+    /// - `Send100` if an HTTP/1.1 request with a body included an "Expect: 100-continue" header
     /// - `RecvBody` if the request has a body to receive
     /// - `ProvideResponse` if the request doesn't have a body
     pub fn proceed(self) -> Option<RecvRequestResult> {

@@ -314,6 +314,53 @@ fn close_delimited_response_preserves_other_connection_tokens() {
 }
 
 #[test]
+fn http10_ignores_expect_100() {
+    for (framing, body) in [
+        ("content-length: 5", &b"hello"[..]),
+        (
+            "transfer-encoding: chunked",
+            &b"5\r\nhello\r\n0\r\n\r\n"[..],
+        ),
+    ] {
+        let raw = format!(
+            "POST /path HTTP/1.0\r\n\
+            expect: 100-continue\r\n\
+            {framing}\r\n\
+            \r\n"
+        );
+        let mut reply = Reply::new().unwrap();
+        let (used, req) = reply.try_request(raw.as_bytes()).unwrap();
+        assert_eq!(used, raw.len());
+        assert!(req.is_some());
+
+        let RecvRequestResult::RecvBody(mut reply) = reply.proceed().unwrap() else {
+            panic!("expected RecvBody with {framing}");
+        };
+        let mut body_buf = [0; 16];
+        let (in_used, out_used) = reply.read(body, &mut body_buf).unwrap();
+        assert_eq!(in_used, body.len());
+        assert_eq!(&body_buf[..out_used], b"hello");
+        assert!(reply.is_ended());
+
+        let raw11 = format!(
+            "POST /path HTTP/1.1\r\n\
+            host: example.com\r\n\
+            expect: 100-continue\r\n\
+            {framing}\r\n\
+            \r\n"
+        );
+        let mut reply = Reply::new().unwrap();
+        let (used, req) = reply.try_request(raw11.as_bytes()).unwrap();
+        assert_eq!(used, raw11.len());
+        assert!(req.is_some());
+        assert!(matches!(
+            reply.proceed(),
+            Some(RecvRequestResult::Send100(_))
+        ));
+    }
+}
+
+#[test]
 fn keep_alive_chunked_request_closes() {
     let raw = b"POST /path HTTP/1.0\r\n\
         connection: keep-alive\r\n\
