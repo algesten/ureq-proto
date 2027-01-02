@@ -53,8 +53,11 @@ impl Call<RecvBody> {
     }
 
     /// Check if the response body has been fully received.
+    ///
+    /// For a chunked body, this returns `true` as soon as we got the `0\r\n`. To reuse the
+    /// connection, keep reading while `is_ending_chunked()` returns `true`.
     pub fn can_proceed(&self) -> bool {
-        self.is_ended() || self.is_close_delimited()
+        self.is_ended() || self.is_ending_chunked() || self.is_close_delimited()
     }
 
     /// Tell if the response is over
@@ -75,11 +78,19 @@ impl Call<RecvBody> {
     /// However there are cases where the server abruptly does a `FIN` after sending `0\r\n`.
     /// This means we still got the entire response body, and could use it, but not reuse the connection.
     ///
-    /// This returns true as soon as we got the `0\r\n`. From then on, `proceed()` works without
-    /// the final `\r\n`, but the connection must close.
+    /// This returns true as soon as we got the `0\r\n`.
     pub fn is_ended_chunked(&self) -> bool {
         let rbm = self.inner.state.reader.as_ref().unwrap();
         rbm.is_ended_chunked()
+    }
+
+    /// Tell if we got the end chunk `0\r\n`, but not yet the final `\r\n`.
+    ///
+    /// The response body is complete. Calling `proceed()` in this state forces the connection
+    /// to close, since the final `\r\n` might still arrive.
+    pub fn is_ending_chunked(&self) -> bool {
+        let rbm = self.inner.state.reader.as_ref().unwrap();
+        rbm.is_ending_chunked()
     }
 
     /// Tell if response body is closed delimited
@@ -94,13 +105,15 @@ impl Call<RecvBody> {
     /// Proceed to the next state.
     ///
     /// Returns `None` if we are not fully received the body. It is guaranteed that if `can_proceed()`
-    /// returns `true`, this will return `Some`. It also returns `Some` if `is_ended_chunked()`
-    /// returns `true`. If the final `\r\n` is missing then, the connection must close.
+    /// returns `true`, this will return `Some`.
+    ///
+    /// If `is_ending_chunked()` returns `true`, the connection must close.
     pub fn proceed(mut self) -> Option<RecvBodyResult> {
         if !self.can_proceed() {
-            if !self.is_ended_chunked() {
-                return None;
-            }
+            return None;
+        }
+
+        if self.is_ending_chunked() {
             // The final \r\n might still arrive, so the connection can't be reused.
             self.inner
                 .close_reason
